@@ -124,9 +124,10 @@ async def root():
         .main { display: flex; height: calc(100vh - 60px); }
         .viewer { flex: 1; background: #ecf0f1; position: relative; }
         #viewport { width: 100%; height: 100%; }
-        .controls { position: absolute; top: 10px; left: 10px; background: white; padding: 10px; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
-        .controls input { padding: 8px; width: 200px; border: 1px solid #ddd; border-radius: 4px; }
-        .controls button { padding: 8px 16px; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; margin-left: 5px; }
+        .controls { position: absolute; top: 10px; left: 10px; background: white; padding: 15px; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); z-index: 1000; }
+        .controls input { padding: 10px; width: 250px; border: 2px solid #3498db; border-radius: 4px; font-size: 16px; }
+        .controls input:focus { outline: none; border-color: #2980b9; }
+        .controls button { padding: 10px 20px; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; margin-left: 5px; font-size: 16px; font-weight: bold; }
         .controls button:hover { background: #2980b9; }
         .sidebar { width: 350px; background: white; border-left: 1px solid #ddd; overflow-y: auto; }
         .info { padding: 15px; border-bottom: 1px solid #eee; }
@@ -153,10 +154,15 @@ async def root():
     <div class="main">
         <div class="viewer">
             <div class="controls">
-                <input type="text" id="gene" placeholder="Enter gene (TP53, PIK3CA, KRAS...)" />
+                <input type="text" id="gene" placeholder="Enter gene (TP53, PIK3CA, KRAS...)" value="TP53" />
                 <button onclick="load()">Load</button>
             </div>
             <div id="viewport"></div>
+            <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #95a5a6; font-size: 24px; text-align: center;" id="emptyState">
+                <div style="font-size: 48px; margin-bottom: 20px;">🧬</div>
+                <div>Enter a gene name above and click Load</div>
+                <div style="font-size: 14px; margin-top: 10px;">Try: TP53, PIK3CA, KRAS, BRAF, EGFR</div>
+            </div>
             <div class="legend">
                 <div class="legend-item"><div class="legend-color" style="background:#ff3333"></div>High (>10)</div>
                 <div class="legend-item"><div class="legend-color" style="background:#ff8c00"></div>Medium (5-10)</div>
@@ -191,6 +197,7 @@ async def root():
             const gene = document.getElementById('gene').value.trim().toUpperCase();
             if (!gene) return;
             
+            document.getElementById('emptyState').style.display = 'none';
             document.getElementById('loading').style.display = 'block';
             document.getElementById('info').style.display = 'none';
             document.getElementById('mutations').innerHTML = '';
