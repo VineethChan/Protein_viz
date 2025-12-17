@@ -204,7 +204,12 @@ async def root():
             
             try {
                 const res = await fetch('/visualize/' + gene);
+                if (!res.ok) {
+                    throw new Error('Gene not found');
+                }
                 currentData = await res.json();
+                
+                console.log('Data received:', currentData);
                 
                 document.getElementById('geneName').textContent = currentData.gene;
                 document.getElementById('totalMut').textContent = currentData.mutations.length;
@@ -212,9 +217,10 @@ async def root():
                 document.getElementById('info').style.display = 'block';
                 
                 stage.removeAllComponents();
-                const pdbUrl = '/api/structure/' + currentData.pdb_file;
+                const pdbUrl = window.location.origin + '/api/structure/' + currentData.pdb_file;
+                console.log('Loading PDB from:', pdbUrl);
                 
-                stage.loadFile(pdbUrl).then(comp => {
+                stage.loadFile(pdbUrl, {ext: "pdb"}).then(comp => {
                     comp.addRepresentation("cartoon", {color: "lightgray"});
                     
                     currentData.mutations.forEach(m => {
@@ -227,6 +233,9 @@ async def root():
                     });
                     
                     stage.autoView();
+                }).catch(err => {
+                    console.error("NGL Error:", err);
+                    alert("Error loading structure. Please try again.");
                 });
                 
                 renderMutations(currentData.mutations);
@@ -297,7 +306,15 @@ async def get_structure(filename: str):
     file_path = STRUCTURE_DIR / filename
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
-    return FileResponse(path=file_path, filename=filename)
+    return FileResponse(
+        path=file_path, 
+        filename=filename,
+        media_type="chemical/x-pdb",
+        headers={
+            "Content-Type": "chemical/x-pdb",
+            "Access-Control-Allow-Origin": "*"
+        }
+    )
 
 if __name__ == "__main__":
     import uvicorn
