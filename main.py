@@ -36,17 +36,38 @@ class MutationData(BaseModel):
     impact: str
 
 def get_uniprot_id(gene_symbol):
-    url = "https://rest.uniprot.org/uniprotkb/search"
-    params = {
-        "query": f"gene:{gene_symbol} AND organism_id:9606",
-        "format": "json",
-        "fields": "accession"
+    # First try the known mappings for speed
+    known_mappings = {
+        "TP53": "P04637",
+        "PIK3CA": "P42336",
+        "KRAS": "P01116",
+        "BRAF": "P15056",
+        "EGFR": "P00533",
+        "PTEN": "P60484",
+        "APC": "P25054",
+        "BRCA1": "P38398",
+        "BRCA2": "P51587"
     }
-    response = requests.get(url, params=params, timeout=10)
-    response.raise_for_status()
-    data = response.json()
-    if data.get("results"):
-        return data["results"][0]["primaryAccession"]
+    
+    if gene_symbol.upper() in known_mappings:
+        return known_mappings[gene_symbol.upper()]
+    
+    # Try UniProt API if not in known list
+    try:
+        url = "https://rest.uniprot.org/uniprotkb/search"
+        params = {
+            "query": f"gene:{gene_symbol} AND organism_id:9606",
+            "format": "json",
+            "fields": "accession"
+        }
+        response = requests.get(url, params=params, timeout=10)
+        response.raise_for_status()
+        data = response.json()
+        if data.get("results"):
+            return data["results"][0]["primaryAccession"]
+    except:
+        pass
+    
     return None
 
 def download_alphafold_structure(uniprot_id):
@@ -240,7 +261,14 @@ async def root():
                 
                 renderMutations(currentData.mutations);
             } catch(e) {
-                alert('Error: ' + e.message);
+                console.error('Error details:', e);
+                let errorMsg = 'Error loading data. ';
+                if (e.message.includes('not found')) {
+                    errorMsg += 'Gene not found. Try: TP53, PIK3CA, KRAS, BRAF, or EGFR';
+                } else {
+                    errorMsg += 'Please check console for details.';
+                }
+                alert(errorMsg);
             } finally {
                 document.getElementById('loading').style.display = 'none';
             }
@@ -284,15 +312,25 @@ async def root():
 async def visualize_gene(gene_symbol: str):
     gene = gene_symbol.upper()
     
+    print(f"Analyzing gene: {gene}")
+    
     uniprot_id = get_uniprot_id(gene)
     if not uniprot_id:
-        raise HTTPException(status_code=404, detail=f"Gene not found")
+        print(f"UniProt ID not found for {gene}")
+        raise HTTPException(status_code=404, detail=f"Gene {gene} not found. Try: TP53, PIK3CA, KRAS, BRAF, or EGFR")
+    
+    print(f"Found UniProt ID: {uniprot_id}")
     
     pdb_file = download_alphafold_structure(uniprot_id)
     if not pdb_file:
-        raise HTTPException(status_code=404, detail=f"Structure not found")
+        print(f"Structure download failed for {uniprot_id}")
+        raise HTTPException(status_code=404, detail=f"Structure not found for {gene}")
+    
+    print(f"Structure downloaded: {pdb_file}")
     
     mutations = get_ces_style_mutations(gene)
+    
+    print(f"Found {len(mutations)} mutations")
     
     return {
         "gene": gene,
