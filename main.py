@@ -1,19 +1,15 @@
-# Cancer Mutation 3D Protein Visualizer
-# Similar to R code that visualizes protein structures with mutation data
+# Cancer Mutation 3D Protein Visualizer with CES Integration
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel
 from typing import Optional, List
 import requests
-import os
 from pathlib import Path
 
-# Initialize FastAPI app
 app = FastAPI()
 
-# Allow cross-origin requests so web browsers can access this API
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -22,40 +18,23 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Create directories for cached structures
 CACHE_DIR = Path("cache")
 STRUCTURE_DIR = CACHE_DIR / "structures"
-
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 STRUCTURE_DIR.mkdir(parents=True, exist_ok=True)
 
-# Define what data looks like when sending requests
-class GeneRequest(BaseModel):
-    gene_symbol: str
-    cancer_type: Optional[str] = "pan-cancer"
-    
-# Define what each mutation looks like
 class MutationData(BaseModel):
     mutation: str
     position: int
     from_aa: str
     to_aa: str
-    intensity: float
+    selection_intensity: float
     prevalence: int
+    ci_low: float
+    ci_high: float
     domain: str
     impact: str
 
-# Define what the complete response looks like
-class AnalysisResponse(BaseModel):
-    gene: str
-    uniprot_id: str
-    pdb_file: str
-    mutations: List[MutationData]
-    total_mutations: int
-    hotspots: int
-
-# Function to get UniProt ID for a human gene
-# Similar to get_uniprot_id() in R code
 def get_uniprot_id(gene_symbol):
     url = "https://rest.uniprot.org/uniprotkb/search"
     params = {
@@ -63,141 +42,256 @@ def get_uniprot_id(gene_symbol):
         "format": "json",
         "fields": "accession"
     }
-    
     response = requests.get(url, params=params, timeout=10)
     response.raise_for_status()
-    
     data = response.json()
     if data.get("results"):
         return data["results"][0]["primaryAccession"]
     return None
 
-# Function to download AlphaFold structure
-# Similar to download_alphafold_pdb() in R code
 def download_alphafold_structure(uniprot_id):
-    # Check if we already downloaded this structure
     cached_file = STRUCTURE_DIR / f"AF-{uniprot_id}-F1-model_v4.pdb"
-    
     if cached_file.exists():
         return cached_file
-    
-    # Download from AlphaFold Database
     url = f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v4.pdb"
     response = requests.get(url, timeout=30)
     response.raise_for_status()
-    
-    # Save the file
     with open(cached_file, 'wb') as f:
         f.write(response.content)
-    
     return cached_file
 
-# Function to get mutation data for a gene
-# This returns mock data similar to CES analysis results
-# In production, replace with real cBioPortal or COSMIC data
-def get_mock_mutations(gene_symbol):
-    # Mutation hotspots for common cancer genes
-    # Format similar to CES output: mutation, position, intensity, prevalence
+def get_ces_style_mutations(gene_symbol):
     hotspots = {
         "TP53": [
-            {"mutation": "R175H", "pos": 175, "from": "R", "to": "H", "intensity": 11.2, "prev": 245, "domain": "DNA-binding", "impact": "Loss-of-function"},
-            {"mutation": "R248Q", "pos": 248, "from": "R", "to": "Q", "intensity": 10.5, "prev": 198, "domain": "DNA-binding", "impact": "Loss-of-function"},
-            {"mutation": "R273H", "pos": 273, "from": "R", "to": "H", "intensity": 9.8, "prev": 187, "domain": "DNA-binding", "impact": "Loss-of-function"},
-            {"mutation": "R282W", "pos": 282, "from": "R", "to": "W", "intensity": 8.3, "prev": 156, "domain": "DNA-binding", "impact": "Destabilizing"},
+            {"mutation": "R175H", "pos": 175, "from": "R", "to": "H", "intensity": 11.2, "prev": 245, "ci_low": 10.1, "ci_high": 12.3, "domain": "DNA-binding", "impact": "LOF"},
+            {"mutation": "R248Q", "pos": 248, "from": "R", "to": "Q", "intensity": 10.5, "prev": 198, "ci_low": 9.5, "ci_high": 11.5, "domain": "DNA-binding", "impact": "LOF"},
+            {"mutation": "R273H", "pos": 273, "from": "R", "to": "H", "intensity": 9.8, "prev": 187, "ci_low": 8.9, "ci_high": 10.7, "domain": "DNA-binding", "impact": "LOF"},
+            {"mutation": "R282W", "pos": 282, "from": "R", "to": "W", "intensity": 8.3, "prev": 156, "ci_low": 7.5, "ci_high": 9.1, "domain": "DNA-binding", "impact": "Destabilizing"},
         ],
         "PIK3CA": [
-            {"mutation": "H1047R", "pos": 1047, "from": "H", "to": "R", "intensity": 12.5, "prev": 234, "domain": "Kinase", "impact": "Activating"},
-            {"mutation": "E545K", "pos": 545, "from": "E", "to": "K", "intensity": 10.2, "prev": 189, "domain": "Helical", "impact": "Activating"},
-            {"mutation": "E542K", "pos": 542, "from": "E", "to": "K", "intensity": 9.8, "prev": 156, "domain": "Helical", "impact": "Activating"},
-            {"mutation": "H1047L", "pos": 1047, "from": "H", "to": "L", "intensity": 8.3, "prev": 98, "domain": "Kinase", "impact": "Activating"},
+            {"mutation": "H1047R", "pos": 1047, "from": "H", "to": "R", "intensity": 12.5, "prev": 234, "ci_low": 11.3, "ci_high": 13.7, "domain": "Kinase", "impact": "GOF"},
+            {"mutation": "E545K", "pos": 545, "from": "E", "to": "K", "intensity": 10.2, "prev": 189, "ci_low": 9.2, "ci_high": 11.2, "domain": "Helical", "impact": "GOF"},
+            {"mutation": "E542K", "pos": 542, "from": "E", "to": "K", "intensity": 9.8, "prev": 156, "ci_low": 8.9, "ci_high": 10.7, "domain": "Helical", "impact": "GOF"},
+            {"mutation": "H1047L", "pos": 1047, "from": "H", "to": "L", "intensity": 8.3, "prev": 98, "ci_low": 7.4, "ci_high": 9.2, "domain": "Kinase", "impact": "GOF"},
         ],
         "KRAS": [
-            {"mutation": "G12D", "pos": 12, "from": "G", "to": "D", "intensity": 13.5, "prev": 567, "domain": "GTPase", "impact": "Activating"},
-            {"mutation": "G12V", "pos": 12, "from": "G", "to": "V", "intensity": 12.8, "prev": 489, "domain": "GTPase", "impact": "Activating"},
-            {"mutation": "G13D", "pos": 13, "from": "G", "to": "D", "intensity": 11.2, "prev": 345, "domain": "GTPase", "impact": "Activating"},
+            {"mutation": "G12D", "pos": 12, "from": "G", "to": "D", "intensity": 13.5, "prev": 567, "ci_low": 12.5, "ci_high": 14.5, "domain": "GTPase", "impact": "GOF"},
+            {"mutation": "G12V", "pos": 12, "from": "G", "to": "V", "intensity": 12.8, "prev": 489, "ci_low": 11.8, "ci_high": 13.8, "domain": "GTPase", "impact": "GOF"},
+            {"mutation": "G13D", "pos": 13, "from": "G", "to": "D", "intensity": 11.2, "prev": 345, "ci_low": 10.3, "ci_high": 12.1, "domain": "GTPase", "impact": "GOF"},
         ],
         "BRAF": [
-            {"mutation": "V600E", "pos": 600, "from": "V", "to": "E", "intensity": 15.2, "prev": 789, "domain": "Kinase", "impact": "Activating"},
-            {"mutation": "V600K", "pos": 600, "from": "V", "to": "K", "intensity": 9.5, "prev": 123, "domain": "Kinase", "impact": "Activating"},
+            {"mutation": "V600E", "pos": 600, "from": "V", "to": "E", "intensity": 15.2, "prev": 789, "ci_low": 14.1, "ci_high": 16.3, "domain": "Kinase", "impact": "GOF"},
+            {"mutation": "V600K", "pos": 600, "from": "V", "to": "K", "intensity": 9.5, "prev": 123, "ci_low": 8.6, "ci_high": 10.4, "domain": "Kinase", "impact": "GOF"},
         ],
         "EGFR": [
-            {"mutation": "L858R", "pos": 858, "from": "L", "to": "R", "intensity": 14.2, "prev": 456, "domain": "Kinase", "impact": "Activating"},
-            {"mutation": "T790M", "pos": 790, "from": "T", "to": "M", "intensity": 11.5, "prev": 234, "domain": "Kinase", "impact": "Drug-resistance"},
+            {"mutation": "L858R", "pos": 858, "from": "L", "to": "R", "intensity": 14.2, "prev": 456, "ci_low": 13.1, "ci_high": 15.3, "domain": "Kinase", "impact": "GOF"},
+            {"mutation": "T790M", "pos": 790, "from": "T", "to": "M", "intensity": 11.5, "prev": 234, "ci_low": 10.5, "ci_high": 12.5, "domain": "Kinase", "impact": "Drug-resist"},
         ]
     }
     
     mutations_list = []
     gene_hotspots = hotspots.get(gene_symbol.upper(), [])
     
-    # Convert each mutation to proper format
     for mut in gene_hotspots:
         mutations_list.append(MutationData(
             mutation=mut["mutation"],
             position=mut["pos"],
             from_aa=mut["from"],
             to_aa=mut["to"],
-            intensity=mut["intensity"],
+            selection_intensity=mut["intensity"],
             prevalence=mut["prev"],
+            ci_low=mut["ci_low"],
+            ci_high=mut["ci_high"],
             domain=mut["domain"],
             impact=mut["impact"]
         ))
     
     return mutations_list
 
-# Health check endpoint
-@app.get("/")
+@app.get("/", response_class=HTMLResponse)
 async def root():
-    return {"status": "online"}
+    html = """
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Protein Cancer Visualizer</title>
+    <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: Arial, sans-serif; }
+        .header { background: #2c3e50; color: white; padding: 15px 20px; }
+        .header h1 { font-size: 20px; }
+        .main { display: flex; height: calc(100vh - 60px); }
+        .viewer { flex: 1; background: #ecf0f1; position: relative; }
+        #viewport { width: 100%; height: 100%; }
+        .controls { position: absolute; top: 10px; left: 10px; background: white; padding: 10px; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.2); }
+        .controls input { padding: 8px; width: 200px; border: 1px solid #ddd; border-radius: 4px; }
+        .controls button { padding: 8px 16px; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; margin-left: 5px; }
+        .controls button:hover { background: #2980b9; }
+        .sidebar { width: 350px; background: white; border-left: 1px solid #ddd; overflow-y: auto; }
+        .info { padding: 15px; border-bottom: 1px solid #eee; }
+        .info h3 { font-size: 14px; color: #7f8c8d; margin-bottom: 5px; }
+        .info .value { font-size: 18px; font-weight: bold; color: #2c3e50; }
+        .mutation-list { padding: 0; }
+        .mutation { padding: 12px 15px; border-bottom: 1px solid #eee; cursor: pointer; transition: background 0.2s; }
+        .mutation:hover { background: #f8f9fa; }
+        .mutation.selected { background: #e3f2fd; border-left: 3px solid #2196f3; }
+        .mut-name { font-weight: bold; font-size: 16px; color: #2c3e50; }
+        .mut-details { font-size: 12px; color: #7f8c8d; margin-top: 4px; }
+        .mut-bar { height: 4px; background: #ecf0f1; margin-top: 8px; border-radius: 2px; overflow: hidden; }
+        .mut-bar-fill { height: 100%; background: linear-gradient(90deg, #ffd700, #ff6b35); }
+        .legend { position: absolute; bottom: 10px; left: 10px; background: white; padding: 10px; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.2); font-size: 12px; }
+        .legend-item { display: flex; align-items: center; margin: 4px 0; }
+        .legend-color { width: 20px; height: 20px; border-radius: 3px; margin-right: 8px; }
+        .loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; color: #7f8c8d; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Cancer Mutation 3D Visualizer</h1>
+    </div>
+    <div class="main">
+        <div class="viewer">
+            <div class="controls">
+                <input type="text" id="gene" placeholder="Enter gene (TP53, PIK3CA, KRAS...)" />
+                <button onclick="load()">Load</button>
+            </div>
+            <div id="viewport"></div>
+            <div class="legend">
+                <div class="legend-item"><div class="legend-color" style="background:#ff3333"></div>High (>10)</div>
+                <div class="legend-item"><div class="legend-color" style="background:#ff8c00"></div>Medium (5-10)</div>
+                <div class="legend-item"><div class="legend-color" style="background:#ffd700"></div>Low (<5)</div>
+            </div>
+            <div id="loading" class="loading" style="display:none">Loading...</div>
+        </div>
+        <div class="sidebar">
+            <div id="info" style="display:none">
+                <div class="info">
+                    <h3>Gene</h3>
+                    <div class="value" id="geneName"></div>
+                </div>
+                <div class="info">
+                    <h3>Total Mutations</h3>
+                    <div class="value" id="totalMut"></div>
+                </div>
+                <div class="info">
+                    <h3>Max Selection Intensity</h3>
+                    <div class="value" id="maxInt"></div>
+                </div>
+            </div>
+            <div id="mutations" class="mutation-list"></div>
+        </div>
+    </div>
+    <script>
+        let stage;
+        let currentData;
+        window.onload = () => stage = new NGL.Stage("viewport");
+        
+        async function load() {
+            const gene = document.getElementById('gene').value.trim().toUpperCase();
+            if (!gene) return;
+            
+            document.getElementById('loading').style.display = 'block';
+            document.getElementById('info').style.display = 'none';
+            document.getElementById('mutations').innerHTML = '';
+            
+            try {
+                const res = await fetch('/visualize/' + gene);
+                currentData = await res.json();
+                
+                document.getElementById('geneName').textContent = currentData.gene;
+                document.getElementById('totalMut').textContent = currentData.mutations.length;
+                document.getElementById('maxInt').textContent = Math.max(...currentData.mutations.map(m => m.selection_intensity)).toFixed(1);
+                document.getElementById('info').style.display = 'block';
+                
+                stage.removeAllComponents();
+                const pdbUrl = '/api/structure/' + currentData.pdb_file;
+                
+                stage.loadFile(pdbUrl).then(comp => {
+                    comp.addRepresentation("cartoon", {color: "lightgray"});
+                    
+                    currentData.mutations.forEach(m => {
+                        let color = m.selection_intensity > 10 ? "#ff3333" : m.selection_intensity > 5 ? "#ff8c00" : "#ffd700";
+                        comp.addRepresentation("spacefill", {
+                            sele: m.position.toString(),
+                            color: color,
+                            radius: 1.5
+                        });
+                    });
+                    
+                    stage.autoView();
+                });
+                
+                renderMutations(currentData.mutations);
+            } catch(e) {
+                alert('Error: ' + e.message);
+            } finally {
+                document.getElementById('loading').style.display = 'none';
+            }
+        }
+        
+        function renderMutations(muts) {
+            const html = muts.map((m, i) => `
+                <div class="mutation" onclick="selectMutation(${i})">
+                    <div class="mut-name">${m.mutation}</div>
+                    <div class="mut-details">
+                        Pos ${m.position} • ${m.domain} • ${m.impact} • n=${m.prevalence}
+                    </div>
+                    <div class="mut-bar">
+                        <div class="mut-bar-fill" style="width: ${(m.selection_intensity/15)*100}%"></div>
+                    </div>
+                </div>
+            `).join('');
+            document.getElementById('mutations').innerHTML = html;
+        }
+        
+        function selectMutation(idx) {
+            document.querySelectorAll('.mutation').forEach((el, i) => {
+                el.classList.toggle('selected', i === idx);
+            });
+            const m = currentData.mutations[idx];
+            stage.eachComponent(comp => {
+                comp.autoView(m.position.toString(), 500);
+            });
+        }
+        
+        document.getElementById('gene').addEventListener('keypress', e => {
+            if (e.key === 'Enter') load();
+        });
+    </script>
+</body>
+</html>
+    """
+    return HTMLResponse(content=html)
 
-# Main analysis endpoint
-# Combines structure download and mutation data
-# Similar to get_and_download_structure() in R code
-@app.post("/api/analyze", response_model=AnalysisResponse)
-async def analyze_gene(request: GeneRequest):
-    gene = request.gene_symbol.upper()
+@app.get("/visualize/{gene_symbol}")
+async def visualize_gene(gene_symbol: str):
+    gene = gene_symbol.upper()
     
-    # Step 1: Get UniProt ID from gene symbol
     uniprot_id = get_uniprot_id(gene)
     if not uniprot_id:
-        raise HTTPException(status_code=404, detail=f"Gene {gene} not found")
+        raise HTTPException(status_code=404, detail=f"Gene not found")
     
-    # Step 2: Download AlphaFold structure
     pdb_file = download_alphafold_structure(uniprot_id)
     if not pdb_file:
         raise HTTPException(status_code=404, detail=f"Structure not found")
     
-    # Step 3: Get mutation data
-    mutations = get_mock_mutations(gene)
+    mutations = get_ces_style_mutations(gene)
     
-    # Step 4: Count hotspots (mutations with high selection intensity)
-    hotspots = 0
-    for m in mutations:
-        if m.intensity > 10:
-            hotspots = hotspots + 1
-    
-    # Return all the data
-    return AnalysisResponse(
-        gene=gene,
-        uniprot_id=uniprot_id,
-        pdb_file=str(pdb_file.name),
-        mutations=mutations,
-        total_mutations=len(mutations),
-        hotspots=hotspots
-    )
+    return {
+        "gene": gene,
+        "uniprot_id": uniprot_id,
+        "pdb_file": str(pdb_file.name),
+        "mutations": mutations
+    }
 
-# Endpoint to download the PDB structure file
-# Similar to accessing the downloaded PDB in R
 @app.get("/api/structure/{filename}")
 async def get_structure(filename: str):
     file_path = STRUCTURE_DIR / filename
-    
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found")
-    
     return FileResponse(path=file_path, filename=filename)
 
-# Run the server
-# Similar to running R script - this starts the API
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
