@@ -73,13 +73,51 @@ def get_uniprot_id(gene_symbol):
 def download_alphafold_structure(uniprot_id):
     cached_file = STRUCTURE_DIR / f"AF-{uniprot_id}-F1-model_v4.pdb"
     if cached_file.exists():
+        print(f"Using cached file: {cached_file}")
         return cached_file
-    url = f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v4.pdb"
-    response = requests.get(url, timeout=30)
-    response.raise_for_status()
-    with open(cached_file, 'wb') as f:
-        f.write(response.content)
-    return cached_file
+    
+    # Try the AlphaFold API to get the correct URL
+    try:
+        api_url = f"https://alphafold.ebi.ac.uk/api/prediction/{uniprot_id}"
+        print(f"Checking AlphaFold API: {api_url}")
+        api_response = requests.get(api_url, timeout=10)
+        
+        if api_response.ok:
+            data = api_response.json()
+            if data and len(data) > 0:
+                pdb_url = data[0].get('pdbUrl') or data[0].get('cifUrl')
+                if pdb_url:
+                    print(f"Found structure URL from API: {pdb_url}")
+                    response = requests.get(pdb_url, timeout=30)
+                    response.raise_for_status()
+                    with open(cached_file, 'wb') as f:
+                        f.write(response.content)
+                    return cached_file
+    except Exception as e:
+        print(f"API lookup failed: {e}")
+    
+    # Fallback: Try different version URLs directly
+    urls = [
+        f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v4.pdb",
+        f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v3.pdb",
+        f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v2.pdb",
+    ]
+    
+    for url in urls:
+        try:
+            print(f"Trying direct URL: {url}")
+            response = requests.get(url, timeout=30)
+            response.raise_for_status()
+            with open(cached_file, 'wb') as f:
+                f.write(response.content)
+            print(f"Success!")
+            return cached_file
+        except requests.exceptions.HTTPError as e:
+            print(f"Failed: {e}")
+            continue
+    
+    print(f"All download attempts failed for {uniprot_id}")
+    return None
 
 def get_ces_style_mutations(gene_symbol):
     hotspots = {
