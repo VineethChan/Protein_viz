@@ -1,14 +1,22 @@
-# Cancer Mutation 3D Protein Visualizer with CES Integration
+# Cancer Mutation 3D Protein Visualizer
+# A tool for visualizing cancer-driving mutations on protein structures
+# Integrates AlphaFold structures with cancer genomics data
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel
-from typing import Optional, List
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
+from typing import Optional, List, Dict
 import requests
 from pathlib import Path
+from datetime import datetime
+import json
 
-app = FastAPI()
+app = FastAPI(
+    title="Cancer Mutation 3D Visualizer",
+    description="Visualize cancer-driving mutations on 3D protein structures",
+    version="1.0.0"
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -24,35 +32,35 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 STRUCTURE_DIR.mkdir(parents=True, exist_ok=True)
 
 class MutationData(BaseModel):
-    mutation: str
-    position: int
-    from_aa: str
-    to_aa: str
-    selection_intensity: float
-    prevalence: int
-    ci_low: float
-    ci_high: float
-    domain: str
-    impact: str
+    mutation: str = Field(description="Amino acid change (e.g., R175H)")
+    position: int = Field(description="Residue position")
+    from_aa: str = Field(description="Original amino acid")
+    to_aa: str = Field(description="Mutated amino acid")
+    selection_intensity: float = Field(description="Scaled selection coefficient")
+    prevalence: int = Field(description="Number of samples with mutation")
+    ci_low: float = Field(description="95% confidence interval lower bound")
+    ci_high: float = Field(description="95% confidence interval upper bound")
+    domain: str = Field(description="Protein domain")
+    impact: str = Field(description="Functional impact classification")
+
+class AnalysisResponse(BaseModel):
+    gene: str
+    uniprot_id: str
+    pdb_file: str
+    mutations: List[MutationData]
+    metadata: Dict = Field(description="Analysis metadata")
 
 def get_uniprot_id(gene_symbol):
-    # First try the known mappings for speed
     known_mappings = {
-        "TP53": "P04637",
-        "PIK3CA": "P42336",
-        "KRAS": "P01116",
-        "BRAF": "P15056",
-        "EGFR": "P00533",
-        "PTEN": "P60484",
-        "APC": "P25054",
-        "BRCA1": "P38398",
-        "BRCA2": "P51587"
+        "TP53": "P04637", "PIK3CA": "P42336", "KRAS": "P01116",
+        "BRAF": "P15056", "EGFR": "P00533", "PTEN": "P60484",
+        "APC": "P25054", "BRCA1": "P38398", "BRCA2": "P51587",
+        "NRAS": "P01111", "MYC": "P01106", "RB1": "P06400"
     }
     
     if gene_symbol.upper() in known_mappings:
         return known_mappings[gene_symbol.upper()]
     
-    # Try UniProt API if not in known list
     try:
         url = "https://rest.uniprot.org/uniprotkb/search"
         params = {
@@ -67,19 +75,17 @@ def get_uniprot_id(gene_symbol):
             return data["results"][0]["primaryAccession"]
     except:
         pass
-    
     return None
 
 def download_alphafold_structure(uniprot_id):
     cached_file = STRUCTURE_DIR / f"AF-{uniprot_id}-F1-model_v4.pdb"
     if cached_file.exists():
-        print(f"Using cached file: {cached_file}")
+        print(f"Using cached structure: {cached_file}")
         return cached_file
     
-    # Try the AlphaFold API to get the correct URL
     try:
         api_url = f"https://alphafold.ebi.ac.uk/api/prediction/{uniprot_id}"
-        print(f"Checking AlphaFold API: {api_url}")
+        print(f"Querying AlphaFold API: {api_url}")
         api_response = requests.get(api_url, timeout=10)
         
         if api_response.ok:
@@ -87,36 +93,31 @@ def download_alphafold_structure(uniprot_id):
             if data and len(data) > 0:
                 pdb_url = data[0].get('pdbUrl') or data[0].get('cifUrl')
                 if pdb_url:
-                    print(f"Found structure URL from API: {pdb_url}")
+                    print(f"Downloading structure from: {pdb_url}")
                     response = requests.get(pdb_url, timeout=30)
                     response.raise_for_status()
                     with open(cached_file, 'wb') as f:
                         f.write(response.content)
                     return cached_file
     except Exception as e:
-        print(f"API lookup failed: {e}")
+        print(f"AlphaFold API error: {e}")
     
-    # Fallback: Try different version URLs directly
     urls = [
         f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v4.pdb",
         f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v3.pdb",
-        f"https://alphafold.ebi.ac.uk/files/AF-{uniprot_id}-F1-model_v2.pdb",
     ]
     
     for url in urls:
         try:
-            print(f"Trying direct URL: {url}")
             response = requests.get(url, timeout=30)
             response.raise_for_status()
             with open(cached_file, 'wb') as f:
                 f.write(response.content)
-            print(f"Success!")
+            print(f"Downloaded from: {url}")
             return cached_file
-        except requests.exceptions.HTTPError as e:
-            print(f"Failed: {e}")
+        except:
             continue
     
-    print(f"All download attempts failed for {uniprot_id}")
     return None
 
 def get_ces_style_mutations(gene_symbol):
@@ -173,13 +174,16 @@ async def root():
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Protein Cancer Visualizer</title>
+    <title>Cancer Mutation 3D Visualizer</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: Arial, sans-serif; }
-        .header { background: #2c3e50; color: white; padding: 15px 20px; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }
+        .header { background: #2c3e50; color: white; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; }
         .header h1 { font-size: 20px; }
+        .header-links a { color: white; text-decoration: none; margin-left: 15px; font-size: 14px; }
+        .header-links a:hover { text-decoration: underline; }
         .main { display: flex; height: calc(100vh - 60px); }
         .viewer { flex: 1; background: #ecf0f1; position: relative; }
         #viewport { width: 100%; height: 100%; }
@@ -188,6 +192,9 @@ async def root():
         .controls input:focus { outline: none; border-color: #2980b9; }
         .controls button { padding: 10px 20px; background: #3498db; color: white; border: none; border-radius: 4px; cursor: pointer; margin-left: 5px; font-size: 16px; font-weight: bold; }
         .controls button:hover { background: #2980b9; }
+        .view-controls { position: absolute; top: 80px; left: 10px; background: white; padding: 10px; border-radius: 4px; box-shadow: 0 2px 8px rgba(0,0,0,0.3); z-index: 1000; }
+        .view-controls button { display: block; width: 100%; padding: 8px; margin: 4px 0; background: #95a5a6; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+        .view-controls button:hover { background: #7f8c8d; }
         .sidebar { width: 350px; background: white; border-left: 1px solid #ddd; overflow-y: auto; }
         .info { padding: 15px; border-bottom: 1px solid #eee; }
         .info h3 { font-size: 14px; color: #7f8c8d; margin-bottom: 5px; }
@@ -198,23 +205,41 @@ async def root():
         .mutation.selected { background: #e3f2fd; border-left: 3px solid #2196f3; }
         .mut-name { font-weight: bold; font-size: 16px; color: #2c3e50; }
         .mut-details { font-size: 12px; color: #7f8c8d; margin-top: 4px; }
+        .mut-ci { font-size: 11px; color: #95a5a6; margin-top: 2px; }
         .mut-bar { height: 4px; background: #ecf0f1; margin-top: 8px; border-radius: 2px; overflow: hidden; }
         .mut-bar-fill { height: 100%; background: linear-gradient(90deg, #ffd700, #ff6b35); }
         .legend { position: absolute; bottom: 10px; left: 10px; background: white; padding: 10px; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.2); font-size: 12px; }
         .legend-item { display: flex; align-items: center; margin: 4px 0; }
         .legend-color { width: 20px; height: 20px; border-radius: 3px; margin-right: 8px; }
         .loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); font-size: 18px; color: #7f8c8d; }
+        .export-btn { position: absolute; top: 10px; right: 10px; z-index: 1000; }
+        .export-btn button { padding: 10px 15px; background: #27ae60; color: white; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+        .export-btn button:hover { background: #229954; }
+        .citation { padding: 15px; background: #f8f9fa; border-top: 1px solid #ddd; font-size: 12px; color: #7f8c8d; }
     </style>
 </head>
 <body>
     <div class="header">
-        <h1>Cancer Mutation 3D Visualizer</h1>
+        <h1>Cancer Mutation 3D Visualizer v1.0</h1>
+        <div class="header-links">
+            <a href="/docs" target="_blank">API Docs</a>
+            <a href="https://github.com/yourusername/protein-viz" target="_blank">GitHub</a>
+            <a href="#" onclick="showAbout()">About</a>
+        </div>
     </div>
     <div class="main">
         <div class="viewer">
             <div class="controls">
                 <input type="text" id="gene" placeholder="Enter gene (TP53, PIK3CA, KRAS...)" value="TP53" />
                 <button onclick="load()">Load</button>
+            </div>
+            <div class="view-controls" style="display:none" id="viewControls">
+                <button onclick="resetView()">Reset View</button>
+                <button onclick="toggleSpin()">Toggle Spin</button>
+                <button onclick="toggleFullscreen()">Fullscreen</button>
+            </div>
+            <div class="export-btn" style="display:none" id="exportBtn">
+                <button onclick="exportData()">Export Data</button>
             </div>
             <div id="viewport"></div>
             <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #95a5a6; font-size: 24px; text-align: center;" id="emptyState">
@@ -227,13 +252,17 @@ async def root():
                 <div class="legend-item"><div class="legend-color" style="background:#ff8c00"></div>Medium (5-10)</div>
                 <div class="legend-item"><div class="legend-color" style="background:#ffd700"></div>Low (<5)</div>
             </div>
-            <div id="loading" class="loading" style="display:none">Loading...</div>
+            <div id="loading" class="loading" style="display:none">Loading structure...</div>
         </div>
         <div class="sidebar">
             <div id="info" style="display:none">
                 <div class="info">
                     <h3>Gene</h3>
                     <div class="value" id="geneName"></div>
+                </div>
+                <div class="info">
+                    <h3>UniProt ID</h3>
+                    <div class="value" id="uniprotId"></div>
                 </div>
                 <div class="info">
                     <h3>Total Mutations</h3>
@@ -245,12 +274,25 @@ async def root():
                 </div>
             </div>
             <div id="mutations" class="mutation-list"></div>
+            <div class="citation">
+                <strong>Data Sources:</strong><br>
+                Structures: AlphaFold Database<br>
+                Mutations: Mock data (replace with CES/cBioPortal)<br>
+                <br>
+                <strong>How to cite:</strong><br>
+                [Your Citation Here]
+            </div>
         </div>
     </div>
     <script>
         let stage;
         let currentData;
-        window.onload = () => stage = new NGL.Stage("viewport");
+        let spinning = false;
+        
+        window.onload = () => {
+            stage = new NGL.Stage("viewport", {backgroundColor: "white"});
+            window.addEventListener('resize', () => stage.handleResize());
+        };
         
         async function load() {
             const gene = document.getElementById('gene').value.trim().toUpperCase();
@@ -260,24 +302,26 @@ async def root():
             document.getElementById('loading').style.display = 'block';
             document.getElementById('info').style.display = 'none';
             document.getElementById('mutations').innerHTML = '';
+            document.getElementById('viewControls').style.display = 'none';
+            document.getElementById('exportBtn').style.display = 'none';
             
             try {
                 const res = await fetch('/visualize/' + gene);
-                if (!res.ok) {
-                    throw new Error('Gene not found');
-                }
-                currentData = await res.json();
+                if (!res.ok) throw new Error('Gene not found');
                 
-                console.log('Data received:', currentData);
+                currentData = await res.json();
+                console.log('Analysis data:', currentData);
                 
                 document.getElementById('geneName').textContent = currentData.gene;
+                document.getElementById('uniprotId').textContent = currentData.uniprot_id;
                 document.getElementById('totalMut').textContent = currentData.mutations.length;
                 document.getElementById('maxInt').textContent = Math.max(...currentData.mutations.map(m => m.selection_intensity)).toFixed(1);
                 document.getElementById('info').style.display = 'block';
+                document.getElementById('viewControls').style.display = 'block';
+                document.getElementById('exportBtn').style.display = 'block';
                 
                 stage.removeAllComponents();
                 const pdbUrl = window.location.origin + '/api/structure/' + currentData.pdb_file;
-                console.log('Loading PDB from:', pdbUrl);
                 
                 stage.loadFile(pdbUrl, {ext: "pdb"}).then(comp => {
                     comp.addRepresentation("cartoon", {color: "lightgray"});
@@ -293,20 +337,14 @@ async def root():
                     
                     stage.autoView();
                 }).catch(err => {
-                    console.error("NGL Error:", err);
-                    alert("Error loading structure. Please try again.");
+                    console.error("Structure loading error:", err);
+                    alert("Error loading 3D structure. Structure may not be available.");
                 });
                 
                 renderMutations(currentData.mutations);
             } catch(e) {
-                console.error('Error details:', e);
-                let errorMsg = 'Error loading data. ';
-                if (e.message.includes('not found')) {
-                    errorMsg += 'Gene not found. Try: TP53, PIK3CA, KRAS, BRAF, or EGFR';
-                } else {
-                    errorMsg += 'Please check console for details.';
-                }
-                alert(errorMsg);
+                console.error('Error:', e);
+                alert('Error loading gene data. Try: TP53, PIK3CA, KRAS, BRAF, or EGFR');
             } finally {
                 document.getElementById('loading').style.display = 'none';
             }
@@ -319,6 +357,7 @@ async def root():
                     <div class="mut-details">
                         Pos ${m.position} • ${m.domain} • ${m.impact} • n=${m.prevalence}
                     </div>
+                    <div class="mut-ci">95% CI: ${m.ci_low.toFixed(1)} - ${m.ci_high.toFixed(1)}</div>
                     <div class="mut-bar">
                         <div class="mut-bar-fill" style="width: ${(m.selection_intensity/15)*100}%"></div>
                     </div>
@@ -337,6 +376,37 @@ async def root():
             });
         }
         
+        function resetView() {
+            stage.autoView();
+        }
+        
+        function toggleSpin() {
+            spinning = !spinning;
+            stage.setSpin(spinning);
+        }
+        
+        function toggleFullscreen() {
+            if (!document.fullscreenElement) {
+                document.querySelector('.viewer').requestFullscreen();
+            } else {
+                document.exitFullscreen();
+            }
+        }
+        
+        function exportData() {
+            const dataStr = JSON.stringify(currentData, null, 2);
+            const dataBlob = new Blob([dataStr], {type: 'application/json'});
+            const url = URL.createObjectURL(dataBlob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = currentData.gene + '_analysis.json';
+            link.click();
+        }
+        
+        function showAbout() {
+            alert('Cancer Mutation 3D Visualizer v1.0\\n\\nA research tool for visualizing cancer-driving mutations on protein structures.\\n\\nIntegrates AlphaFold predicted structures with cancer genomics data.\\n\\nFor questions or contributions, visit our GitHub repository.');
+        }
+        
         document.getElementById('gene').addEventListener('keypress', e => {
             if (e.key === 'Enter') load();
         });
@@ -346,51 +416,66 @@ async def root():
     """
     return HTMLResponse(content=html)
 
-@app.get("/visualize/{gene_symbol}")
+@app.get("/visualize/{gene_symbol}", response_model=AnalysisResponse)
 async def visualize_gene(gene_symbol: str):
     gene = gene_symbol.upper()
-    
     print(f"Analyzing gene: {gene}")
     
     uniprot_id = get_uniprot_id(gene)
     if not uniprot_id:
-        print(f"UniProt ID not found for {gene}")
-        raise HTTPException(status_code=404, detail=f"Gene {gene} not found. Try: TP53, PIK3CA, KRAS, BRAF, or EGFR")
-    
-    print(f"Found UniProt ID: {uniprot_id}")
+        raise HTTPException(status_code=404, detail=f"Gene {gene} not found. Available: TP53, PIK3CA, KRAS, BRAF, EGFR")
     
     pdb_file = download_alphafold_structure(uniprot_id)
     if not pdb_file:
-        print(f"Structure download failed for {uniprot_id}")
-        raise HTTPException(status_code=404, detail=f"Structure not found for {gene}")
-    
-    print(f"Structure downloaded: {pdb_file}")
+        raise HTTPException(status_code=500, detail=f"Could not download structure for {gene}")
     
     mutations = get_ces_style_mutations(gene)
     
-    print(f"Found {len(mutations)} mutations")
-    
-    return {
-        "gene": gene,
-        "uniprot_id": uniprot_id,
-        "pdb_file": str(pdb_file.name),
-        "mutations": mutations
+    metadata = {
+        "timestamp": datetime.now().isoformat(),
+        "structure_source": "AlphaFold",
+        "mutation_source": "Mock data (replace with CES)",
+        "version": "1.0.0"
     }
+    
+    return AnalysisResponse(
+        gene=gene,
+        uniprot_id=uniprot_id,
+        pdb_file=str(pdb_file.name),
+        mutations=mutations,
+        metadata=metadata
+    )
 
 @app.get("/api/structure/{filename}")
 async def get_structure(filename: str):
     file_path = STRUCTURE_DIR / filename
     if not file_path.exists():
-        raise HTTPException(status_code=404, detail="File not found")
+        raise HTTPException(status_code=404, detail="Structure file not found")
     return FileResponse(
         path=file_path, 
         filename=filename,
         media_type="chemical/x-pdb",
-        headers={
-            "Content-Type": "chemical/x-pdb",
-            "Access-Control-Allow-Origin": "*"
-        }
+        headers={"Access-Control-Allow-Origin": "*"}
     )
+
+@app.get("/api/export/{gene_symbol}")
+async def export_analysis(gene_symbol: str):
+    gene = gene_symbol.upper()
+    uniprot_id = get_uniprot_id(gene)
+    if not uniprot_id:
+        raise HTTPException(status_code=404, detail="Gene not found")
+    
+    mutations = get_ces_style_mutations(gene)
+    
+    export_data = {
+        "gene": gene,
+        "uniprot_id": uniprot_id,
+        "mutations": [m.dict() for m in mutations],
+        "export_date": datetime.now().isoformat(),
+        "citation": "Please cite: [Your paper citation]"
+    }
+    
+    return JSONResponse(content=export_data)
 
 if __name__ == "__main__":
     import uvicorn
