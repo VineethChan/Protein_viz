@@ -73,9 +73,9 @@ class VisualizationResponse(BaseModel):
 
 # Gene → UniProt resolution
 # NOTE:
-# For robustness, we use a curated mapping rather than
-# live UniProt search, which can fail or return isoforms.
+# Uses curated mapping first, then tries dynamic UniProt lookup
 def resolve_uniprot_id(gene: str) -> Optional[str]:
+    # Curated mapping for common genes (fast, reliable)
     mapping = {
         "TP53": "P04637",
         "KRAS": "P01116",
@@ -90,7 +90,24 @@ def resolve_uniprot_id(gene: str) -> Optional[str]:
         "MYC": "P01106",
         "RB1": "P06400",
     }
-    return mapping.get(gene.upper())
+    
+    gene_upper = gene.upper()
+    if gene_upper in mapping:
+        return mapping[gene_upper]
+    
+    # Try dynamic UniProt lookup
+    try:
+        url = f"https://rest.uniprot.org/uniprotkb/search?query=gene:{gene_upper}+AND+organism_id:9606&format=json&size=1"
+        r = requests.get(url, timeout=10)
+        if r.ok:
+            data = r.json()
+            results = data.get("results", [])
+            if results:
+                return results[0].get("primaryAccession")
+    except Exception:
+        pass
+    
+    return None
 
 # AlphaFold structure handling
 def fetch_alphafold_structure(uniprot_id: str) -> Optional[Path]:
@@ -203,11 +220,17 @@ def map_domain(position: int, domains: List[Dict]) -> str:
             return d["name"]
     return "Unannotated region"
 
+# Check if gene has curated mutation data
+def has_curated_mutations(gene: str) -> bool:
+    """Check if gene has curated mutation data available."""
+    curated_genes = {"TP53", "KRAS", "PIK3CA", "BRAF", "EGFR", "PTEN"}
+    return gene.upper() in curated_genes
+
 # Mutation data from cBioPortal
-def fetch_cbio_mutations(gene: str) -> List[Mutation]:
+def fetch_cbio_mutations(gene: str) -> Optional[List[Mutation]]:
     """
     Query cBioPortal for real mutation data.
-    Falls back to curated if API fails.
+    Returns None if API fails and gene is not in curated list.
     
     Anticipated failures:
     - cBioPortal API rate limiting
@@ -221,12 +244,12 @@ def fetch_cbio_mutations(gene: str) -> List[Mutation]:
         gene_url = f"{base_url}/genes/{gene}"
         r = requests.get(gene_url, timeout=10)
         if not r.ok:
-            return curated_mutations(gene)
+            return None
         
         gene_data = r.json()
         entrez_id = gene_data.get('entrezGeneId')
         if not entrez_id:
-            return curated_mutations(gene)
+            return None
         
         # Get mutations from MSK-IMPACT study
         mutations_url = f"{base_url}/molecular-profiles/msk_impact_2017_mutations/mutations"
@@ -237,7 +260,7 @@ def fetch_cbio_mutations(gene: str) -> List[Mutation]:
         
         r = requests.get(mutations_url, params=params, timeout=15)
         if not r.ok:
-            return curated_mutations(gene)
+            return None
         
         mutations_data = r.json()
         
@@ -276,10 +299,10 @@ def fetch_cbio_mutations(gene: str) -> List[Mutation]:
                 impact="Unknown"
             ))
         
-        return result if result else curated_mutations(gene)
+        return result if result else None
         
     except Exception:
-        return curated_mutations(gene)
+        return None
 
 # Mutation data (fallback)
 # NOTE:
@@ -342,22 +365,42 @@ async def visualize(gene: str):
     """
     Main visualization endpoint.
     Returns structure, mutations, and quality metrics.
+    Always tries cBioPortal first, falls back to curated only if gene is in curated list.
     """
     gene = gene.upper()
+    
+    # Try cBioPortal first for any gene
+    mutations = fetch_cbio_mutations(gene)
+    data_source = "cBioPortal API"
+    
+    # If cBioPortal failed, only use curated if gene is in curated list
+    if mutations is None:
+        if has_curated_mutations(gene):
+            mutations = curated_mutations(gene)
+            data_source = "Curated hotspots"
+        else:
+            raise HTTPException(
+                404, 
+                f"No mutation data available for {gene}. "
+                f"cBioPortal query failed and gene is not in curated list. "
+                f"Try: TP53, KRAS, PIK3CA, BRAF, EGFR, PTEN"
+            )
+    
+    # Try to resolve UniProt ID (curated mapping or dynamic lookup)
     uniprot_id = resolve_uniprot_id(gene)
     if not uniprot_id:
-        raise HTTPException(404, f"Unsupported gene: {gene}. Try: TP53, KRAS, PIK3CA, BRAF, EGFR, PTEN")
+        raise HTTPException(
+            404, 
+            f"Could not resolve UniProt ID for {gene}. "
+            f"Structure visualization requires UniProt accession."
+        )
 
     pdb = fetch_alphafold_structure(uniprot_id)
     if not pdb:
-        raise HTTPException(404, f"AlphaFold structure unavailable for {gene}")
+        raise HTTPException(404, f"AlphaFold structure unavailable for {gene} (UniProt: {uniprot_id})")
 
     confidence = extract_plddt_scores(pdb)
     domains = fetch_domains(uniprot_id)
-    
-    # Try cBioPortal first, fallback to curated
-    mutations = fetch_cbio_mutations(gene)
-    data_source = "cBioPortal API" if len(mutations) > 5 else "Curated hotspots"
 
     # Annotate mutations with domains and confidence
     for m in mutations:
@@ -372,7 +415,7 @@ async def visualize(gene: str):
         mutations=mutations,
         structure_quality=confidence,
         metadata={
-            "mutation_source": f"{data_source} with curated fallback",
+            "mutation_source": data_source,
             "structure_source": "AlphaFold Database (Jumper et al. 2021)",
             "domain_source": "UniProt Knowledgebase",
             "timestamp": datetime.utcnow().isoformat(),
@@ -396,11 +439,24 @@ async def serve_structure(pdb_file: str):
 async def export_data(gene: str):
     """Export complete analysis data with citations."""
     gene = gene.upper()
-    uniprot_id = resolve_uniprot_id(gene)
-    if not uniprot_id:
-        raise HTTPException(404, "Gene not found")
     
+    # Try cBioPortal first for any gene
     mutations = fetch_cbio_mutations(gene)
+    data_source = "cBioPortal API"
+    
+    # If cBioPortal failed, only use curated if gene is in curated list
+    if mutations is None:
+        if has_curated_mutations(gene):
+            mutations = curated_mutations(gene)
+            data_source = "Curated hotspots"
+        else:
+            raise HTTPException(
+                404,
+                f"No mutation data available for {gene}. "
+                f"cBioPortal query failed and gene is not in curated list."
+            )
+    
+    uniprot_id = resolve_uniprot_id(gene)
     
     export = {
         "gene": gene,
@@ -408,7 +464,7 @@ async def export_data(gene: str):
         "mutations": [m.model_dump() for m in mutations],
         "export_timestamp": datetime.utcnow().isoformat(),
         "data_sources": {
-            "mutations": "cBioPortal API (Gao et al. 2013) with curated fallback",
+            "mutations": f"{data_source} (Gao et al. 2013)" if data_source == "cBioPortal API" else f"{data_source}",
             "structures": "AlphaFold Database (Jumper et al. 2021)",
             "domains": "UniProt Knowledgebase"
         },
@@ -446,13 +502,16 @@ body { margin:0; font-family: Arial, sans-serif; }
   border-radius:8px;
   box-shadow:0 2px 8px rgba(0,0,0,0.2);
   max-width:350px;
+  transition: background 0.2s, color 0.2s;
 }
-.controls h3 { margin:0 0 10px 0; font-size:16px; }
+body.dark-mode .controls { background:#2d2d2d; color:#e0e0e0; }
+.controls h3 { margin:0 0 10px 0; font-size:18px; }
 .controls input { 
   padding:8px; 
   width:150px; 
   border:2px solid #3498db;
   border-radius:4px;
+  font-size:15px;
 }
 .controls button { 
   padding:8px 12px; 
@@ -462,43 +521,67 @@ body { margin:0; font-family: Arial, sans-serif; }
   border-radius:4px;
   cursor:pointer;
   margin:2px;
+  font-size:14px;
 }
 .controls button:hover { background:#2980b9; }
 .controls button.active { background:#27ae60; }
+.mutations-header {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  cursor:pointer;
+  padding:8px 0;
+  font-size:17px;
+  font-weight:bold;
+  user-select:none;
+}
+.mutations-header:hover { opacity:0.8; }
+.mutations-header .toggle-icon { font-size:14px; transition:transform 0.2s; }
+.mutations-panel { overflow-y:auto; overflow-x:hidden; max-height:400px; transition:max-height 0.3s ease; }
+.mutations-panel.collapsed { max-height:0 !important; overflow:hidden !important; }
 .mutation { 
   cursor:pointer; 
-  padding:8px; 
+  padding:10px; 
   border-bottom:1px solid #eee;
-  font-size:13px;
+  font-size:16px;
 }
+body.dark-mode .mutation { border-color:#444; }
 .mutation:hover { background:#f0f0f0; }
-.mutation .name { font-weight:bold; color:#2c3e50; }
-.mutation .details { font-size:11px; color:#7f8c8d; margin-top:2px; }
+body.dark-mode .mutation:hover { background:#3d3d3d; }
+.mutation .name { font-weight:bold; color:#2c3e50; font-size:17px; }
+body.dark-mode .mutation .name { color:#e8e8e8; }
+.mutation .details { font-size:15px; color:#7f8c8d; margin-top:4px; }
+body.dark-mode .mutation .details { color:#b0b0b0; }
 .mutation .conf { 
   display:inline-block;
-  padding:2px 6px;
+  padding:3px 8px;
   border-radius:3px;
-  font-size:10px;
-  margin-left:5px;
+  font-size:13px;
+  margin-left:6px;
 }
 .conf-high { background:#d4edda; color:#155724; }
+body.dark-mode .conf-high { background:#1e4620; color:#a3d9a5; }
 .conf-med { background:#fff3cd; color:#856404; }
+body.dark-mode .conf-med { background:#5c4a00; color:#ffeeba; }
 .conf-low { background:#f8d7da; color:#721c24; }
+body.dark-mode .conf-low { background:#5c1a1f; color:#f5c6cb; }
 .info { 
   margin:10px 0; 
   padding:10px; 
   background:#f8f9fa; 
   border-radius:4px;
-  font-size:12px;
+  font-size:15px;
 }
+body.dark-mode .info { background:#3d3d3d; color:#e0e0e0; }
 .citations { 
   margin-top:15px; 
   padding:10px; 
   background:#e3f2fd; 
   border-radius:4px; 
-  font-size:11px;
+  font-size:13px;
   color:#1565c0;
 }
+body.dark-mode .citations { background:#1a3a5c; color:#90caf9; }
 </style>
 </head>
 <body>
@@ -513,11 +596,20 @@ body { margin:0; font-family: Arial, sans-serif; }
 <button onclick="toggleConfidence()" id="confBtn">Show Confidence</button>
 <button onclick="exportJSON()">Export JSON</button>
 <button onclick="exportImage()">Export PNG</button>
+<button onclick="toggleDarkMode()" id="darkBtn">Dark Mode</button>
 </div>
 
 <div id="info" style="display:none;" class="info"></div>
 
+<div class="mutations-section">
+<div class="mutations-header" onclick="toggleMutationsPanel()">
+  <span>Mutations</span>
+  <span class="toggle-icon" id="mutationsToggle">▼</span>
+</div>
+<div class="mutations-panel" id="mutationsPanel">
 <div id="mutations"></div>
+</div>
+</div>
 
 <div class="citations">
 <strong>Data Sources:</strong><br>
@@ -541,8 +633,46 @@ let stage = new NGL.Stage("viewport", {backgroundColor: "white"});
 let structureComp = null;
 let currentData = null;
 let showingConfidence = false;
+let darkMode = false;
+let mutationsPanelCollapsed = false;
 
 window.addEventListener("resize", () => stage.handleResize());
+
+function toggleMutationsPanel() {
+    mutationsPanelCollapsed = !mutationsPanelCollapsed;
+    const panel = document.getElementById("mutationsPanel");
+    const icon = document.getElementById("mutationsToggle");
+    if (mutationsPanelCollapsed) {
+        panel.classList.add("collapsed");
+        icon.textContent = "▶";
+    } else {
+        panel.classList.remove("collapsed");
+        icon.textContent = "▼";
+    }
+}
+
+function toggleDarkMode() {
+    darkMode = !darkMode;
+    document.body.classList.toggle("dark-mode", darkMode);
+    document.getElementById("darkBtn").textContent = darkMode ? "Light Mode" : "Dark Mode";
+    stage.setParameters({ backgroundColor: darkMode ? "#1a1a1a" : "white" });
+    if (structureComp && !showingConfidence) {
+        structureComp.removeAllRepresentations();
+        structureComp.addRepresentation("cartoon", { color: darkMode ? "#555" : "lightgray" });
+        if (currentData) {
+            currentData.mutations.forEach(m => {
+                const color = m.selection_intensity > 10 ? "#ff3333" 
+                            : m.selection_intensity > 5 ? "#ff8c00" 
+                            : "#ffd700";
+                structureComp.addRepresentation("spacefill", {
+                    sele: m.position.toString(),
+                    color: color,
+                    radius: 1.5
+                });
+            });
+        }
+    }
+}
 
 async function loadGene() {
     const gene = document.getElementById("gene").value.toUpperCase();
@@ -652,7 +782,7 @@ function toggleConfidence() {
             colorReverse: false
         });
     } else {
-        structureComp.addRepresentation("cartoon", { color: "lightgray" });
+        structureComp.addRepresentation("cartoon", { color: darkMode ? "#555" : "lightgray" });
         currentData.mutations.forEach(m => {
             const color = m.selection_intensity > 10 ? "#ff3333" 
                         : m.selection_intensity > 5 ? "#ff8c00" 
