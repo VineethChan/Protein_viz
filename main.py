@@ -19,6 +19,7 @@ from typing import List, Dict, Optional
 from pathlib import Path
 from datetime import datetime
 import requests
+import uvicorn
 
 # App initialization
 app = FastAPI(
@@ -27,9 +28,7 @@ app = FastAPI(
     version="1.0"
 )
 
-# NOTE:
-# CORS is intentionally permissive for research/demo usage.
-# This should be restricted for production deployment.
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -79,6 +78,7 @@ def resolve_uniprot_id(gene: str) -> Optional[str]:
     mapping = {
         "TP53": "P04637",
         "KRAS": "P01116",
+        "ATM": "Q13315",
         "PIK3CA": "P42336",
         "BRAF": "P15056",
         "EGFR": "P00533",
@@ -226,78 +226,96 @@ def has_curated_mutations(gene: str) -> bool:
     curated_genes = {"TP53", "KRAS", "PIK3CA", "BRAF", "EGFR", "PTEN"}
     return gene.upper() in curated_genes
 
+# cBioPortal mutation sources: (sample_list_id, molecular_profile_id)
+# Uses POST /molecular-profiles/{id}/mutations/fetch with MutationFilter
+CBIOPORTAL_MUTATION_SOURCES = [
+    ("msk_impact_2017_all", "msk_impact_2017_mutations"),
+    ("brca_tcga_all", "brca_tcga_mutations"),
+    ("luad_tcga_all", "luad_tcga_mutations"),
+    ("coadread_tcga_all", "coadread_tcga_mutations"),
+]
+
+
 # Mutation data from cBioPortal
 def fetch_cbio_mutations(gene: str) -> Optional[List[Mutation]]:
     """
-    Query cBioPortal for real mutation data.
-    Returns None if API fails and gene is not in curated list.
-    
-    Anticipated failures:
-    - cBioPortal API rate limiting
-    - Network timeout
-    - Gene not found in database
+    Query cBioPortal for real mutation data via POST /mutations/fetch.
+    Tries multiple studies; returns None if all fail.
     """
     try:
         base_url = "https://www.cbioportal.org/api"
         
-        # Get gene info
+        # Get gene info (entrez ID)
         gene_url = f"{base_url}/genes/{gene}"
         r = requests.get(gene_url, timeout=10)
         if not r.ok:
             return None
         
         gene_data = r.json()
-        entrez_id = gene_data.get('entrezGeneId')
+        entrez_id = gene_data.get("entrezGeneId")
         if not entrez_id:
             return None
         
-        # Get mutations from MSK-IMPACT study
-        mutations_url = f"{base_url}/molecular-profiles/msk_impact_2017_mutations/mutations"
-        params = {
-            'entrezGeneId': entrez_id, 
-            'projection': 'DETAILED'
-        }
-        
-        r = requests.get(mutations_url, params=params, timeout=15)
-        if not r.ok:
-            return None
-        
-        mutations_data = r.json()
-        
-        # Count mutation frequencies
+        # Try mutations from multiple studies
         mutation_counts = {}
-        for mut in mutations_data:
-            protein_change = mut.get('proteinChange', '')
-            if protein_change and protein_change != 'NULL':
-                mutation_counts[protein_change] = mutation_counts.get(protein_change, 0) + 1
+        for sample_list_id, molecular_profile_id in CBIOPORTAL_MUTATION_SOURCES:
+            try:
+                url = f"{base_url}/molecular-profiles/{molecular_profile_id}/mutations/fetch"
+                payload = {
+                    "sampleListId": sample_list_id,
+                    "entrezGeneIds": [entrez_id],
+                }
+                r = requests.post(
+                    url,
+                    json=payload,
+                    headers={"Content-Type": "application/json"},
+                    timeout=20,
+                )
+                if not r.ok:
+                    continue
+                mutations_data = r.json()
+                for mut in mutations_data:
+                    protein_change = mut.get("proteinChange") or mut.get("aminoAcidChange") or ""
+                    if protein_change and protein_change.upper() != "NULL":
+                        mutation_counts[protein_change] = mutation_counts.get(protein_change, 0) + 1
+            except Exception:
+                continue
+        
+        if not mutation_counts:
+            return None
         
         # Convert to Mutation objects
         result = []
-        for protein_change, count in sorted(mutation_counts.items(), 
-                                           key=lambda x: x[1], 
-                                           reverse=True)[:20]:
-            
-            # Extract position from mutation string
-            pos_match = ''.join([c for c in protein_change if c.isdigit()])
+        for protein_change, count in sorted(
+            mutation_counts.items(), key=lambda x: x[1], reverse=True
+        )[:20]:
+            pos_match = "".join(c for c in str(protein_change) if c.isdigit())
             position = int(pos_match) if pos_match else 0
             if position == 0:
                 continue
             
-            # Calculate selection intensity proxy from frequency
             intensity = min(count / 10.0, 15.0)
+            pc_str = str(protein_change).strip()
+            if pc_str.upper().startswith("P."):
+                pc_str = pc_str[2:]
+            letters = [c for c in pc_str if c.isalpha()]
+            from_aa = letters[0] if letters else "X"
+            to_aa = letters[-1] if len(letters) >= 2 else "X"
             
-            result.append(Mutation(
-                mutation=protein_change,
-                position=position,
-                from_aa=protein_change[0] if protein_change else 'X',
-                to_aa=protein_change[-1] if protein_change else 'X',
-                selection_intensity=round(intensity, 2),
-                ci_low=round(max(0, intensity - 1.5), 2),
-                ci_high=round(intensity + 1.5, 2),
-                prevalence=count,
-                domain="Unknown",
-                impact="Unknown"
-            ))
+            result.append(
+                Mutation(
+                    mutation=protein_change,
+                    position=position,
+                    from_aa=from_aa,
+                    to_aa=to_aa,
+                    selection_intensity=round(intensity, 2),
+                    ci_low=round(max(0, intensity - 1.5), 2),
+                    ci_high=round(intensity + 1.5, 2),
+                    prevalence=count,
+                    domain="Unknown",
+                    impact="Unknown",
+                )
+            )
         
         return result if result else None
         
@@ -365,28 +383,11 @@ async def visualize(gene: str):
     """
     Main visualization endpoint.
     Returns structure, mutations, and quality metrics.
-    Always tries cBioPortal first, falls back to curated only if gene is in curated list.
+    Supports any gene with a resolvable UniProt ID; structure is shown even without mutation data.
     """
     gene = gene.upper()
     
-    # Try cBioPortal first for any gene
-    mutations = fetch_cbio_mutations(gene)
-    data_source = "cBioPortal API"
-    
-    # If cBioPortal failed, only use curated if gene is in curated list
-    if mutations is None:
-        if has_curated_mutations(gene):
-            mutations = curated_mutations(gene)
-            data_source = "Curated hotspots"
-        else:
-            raise HTTPException(
-                404, 
-                f"No mutation data available for {gene}. "
-                f"cBioPortal query failed and gene is not in curated list. "
-                f"Try: TP53, KRAS, PIK3CA, BRAF, EGFR, PTEN"
-            )
-    
-    # Try to resolve UniProt ID (curated mapping or dynamic lookup)
+    # Resolve UniProt ID first (curated mapping or dynamic lookup)
     uniprot_id = resolve_uniprot_id(gene)
     if not uniprot_id:
         raise HTTPException(
@@ -398,6 +399,17 @@ async def visualize(gene: str):
     pdb = fetch_alphafold_structure(uniprot_id)
     if not pdb:
         raise HTTPException(404, f"AlphaFold structure unavailable for {gene} (UniProt: {uniprot_id})")
+
+    # Get mutations: cBioPortal first, then curated if available, else empty
+    mutations = fetch_cbio_mutations(gene)
+    if mutations is not None:
+        data_source = "cBioPortal API"
+    elif has_curated_mutations(gene):
+        mutations = curated_mutations(gene)
+        data_source = "Curated hotspots"
+    else:
+        mutations = []
+        data_source = "No mutation data (structure only)"
 
     confidence = extract_plddt_scores(pdb)
     domains = fetch_domains(uniprot_id)
@@ -440,21 +452,16 @@ async def export_data(gene: str):
     """Export complete analysis data with citations."""
     gene = gene.upper()
     
-    # Try cBioPortal first for any gene
+    # Try cBioPortal first, then curated, else empty
     mutations = fetch_cbio_mutations(gene)
-    data_source = "cBioPortal API"
-    
-    # If cBioPortal failed, only use curated if gene is in curated list
-    if mutations is None:
-        if has_curated_mutations(gene):
-            mutations = curated_mutations(gene)
-            data_source = "Curated hotspots"
-        else:
-            raise HTTPException(
-                404,
-                f"No mutation data available for {gene}. "
-                f"cBioPortal query failed and gene is not in curated list."
-            )
+    if mutations is not None:
+        data_source = "cBioPortal API"
+    elif has_curated_mutations(gene):
+        mutations = curated_mutations(gene)
+        data_source = "Curated hotspots"
+    else:
+        mutations = []
+        data_source = "No mutation data"
     
     uniprot_id = resolve_uniprot_id(gene)
     
@@ -681,7 +688,7 @@ async function loadGene() {
     try {
         const res = await fetch(`/visualize/${gene}`);
         if (!res.ok) {
-            alert("Gene not found. Try: TP53, KRAS, PIK3CA, BRAF, EGFR, PTEN");
+            alert("Gene not found. Enter a valid gene symbol (e.g. TP53, BRCA1, IDH1). Structure requires UniProt ID.");
             return;
         }
 
@@ -798,15 +805,34 @@ function toggleConfidence() {
 
 async function exportJSON() {
     const gene = document.getElementById("gene").value.toUpperCase();
-    const res = await fetch(`/api/export/${gene}`);
-    const data = await res.json();
-    
-    const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${gene}_mutations.json`;
-    a.click();
+    if (!gene) {
+        alert("Enter a gene symbol first.");
+        return;
+    }
+    try {
+        const res = await fetch(`/api/export/${gene}`);
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            let msg = err.detail;
+            if (Array.isArray(msg)) msg = msg[0]?.msg || msg[0]?.loc?.join(" ") || String(msg);
+            else if (!msg) msg = res.statusText || "Unknown error";
+            alert("Export failed: " + msg);
+            return;
+        }
+        const data = await res.json();
+        const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${gene}_mutations.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    } catch (err) {
+        console.error("Export error:", err);
+        alert("Export failed: " + err.message);
+    }
 }
 
 function exportImage() {
@@ -820,8 +846,14 @@ function exportImage() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = document.getElementById("gene").value + '_structure.png';
+        a.download = (document.getElementById("gene").value || "structure") + '_structure.png';
+        document.body.appendChild(a);
         a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }).catch(err => {
+        console.error("Image export error:", err);
+        alert("Export failed: " + err.message);
     });
 }
 
@@ -833,5 +865,5 @@ window.onload = () => loadGene();
 """
 
 if __name__ == "__main__":
-    import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
+
