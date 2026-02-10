@@ -12,7 +12,7 @@
 # Anticipated limitations and errors are documented inline.
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import List, Dict, Optional
@@ -447,43 +447,6 @@ async def serve_structure(pdb_file: str):
         raise HTTPException(404, "Structure file not found")
     return FileResponse(path, media_type="chemical/x-pdb")
 
-@app.get("/api/export/{gene}")
-async def export_data(gene: str):
-    """Export complete analysis data with citations."""
-    gene = gene.upper()
-    
-    # Try cBioPortal first, then curated, else empty
-    mutations = fetch_cbio_mutations(gene)
-    if mutations is not None:
-        data_source = "cBioPortal API"
-    elif has_curated_mutations(gene):
-        mutations = curated_mutations(gene)
-        data_source = "Curated hotspots"
-    else:
-        mutations = []
-        data_source = "No mutation data"
-    
-    uniprot_id = resolve_uniprot_id(gene)
-    
-    export = {
-        "gene": gene,
-        "uniprot_id": uniprot_id,
-        "mutations": [m.model_dump() for m in mutations],
-        "export_timestamp": datetime.utcnow().isoformat(),
-        "data_sources": {
-            "mutations": f"{data_source} (Gao et al. 2013)" if data_source == "cBioPortal API" else f"{data_source}",
-            "structures": "AlphaFold Database (Jumper et al. 2021)",
-            "domains": "UniProt Knowledgebase"
-        },
-        "citations": [
-            "Jumper, J., et al. (2021). Highly accurate protein structure prediction with AlphaFold. Nature, 596(7873), 583-589.",
-            "Gao, J., et al. (2013). Integrative analysis of complex cancer genomics and clinical profiles using the cBioPortal. Science Signaling, 6(269), pl1.",
-            "Cerami, E., et al. (2012). The cBio cancer genomics portal: an open platform for exploring multidimensional cancer genomics data. Cancer Discovery, 2(5), 401-404."
-        ]
-    }
-    
-    return JSONResponse(content=export)
-
 # Frontend with all features
 @app.get("/", response_class=HTMLResponse)
 async def index():
@@ -601,7 +564,7 @@ body.dark-mode .citations { background:#1a3a5c; color:#90caf9; }
 
 <div style="margin:10px 0;">
 <button onclick="toggleConfidence()" id="confBtn">Show Confidence</button>
-<button onclick="exportJSON()">Export JSON</button>
+<button onclick="downloadPDB()">Download PDB</button>
 <button onclick="exportImage()">Export PNG</button>
 <button onclick="toggleDarkMode()" id="darkBtn">Dark Mode</button>
 </div>
@@ -803,35 +766,26 @@ function toggleConfidence() {
     }
 }
 
-async function exportJSON() {
-    const gene = document.getElementById("gene").value.toUpperCase();
-    if (!gene) {
-        alert("Enter a gene symbol first.");
+async function downloadPDB() {
+    if (!currentData || !currentData.pdb_file) {
+        alert("Load a gene first to download its PDB structure.");
         return;
     }
+    const gene = document.getElementById("gene").value.toUpperCase() || currentData.gene;
     try {
-        const res = await fetch(`/api/export/${gene}`);
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            let msg = err.detail;
-            if (Array.isArray(msg)) msg = msg[0]?.msg || msg[0]?.loc?.join(" ") || String(msg);
-            else if (!msg) msg = res.statusText || "Unknown error";
-            alert("Export failed: " + msg);
-            return;
-        }
-        const data = await res.json();
-        const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+        const res = await fetch(`/api/structure/${currentData.pdb_file}`);
+        if (!res.ok) throw new Error("Structure file not found");
+        const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `${gene}_mutations.json`;
+        a.download = `${gene}_structure.pdb`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
     } catch (err) {
-        console.error("Export error:", err);
-        alert("Export failed: " + err.message);
+        alert("Download failed: " + err.message);
     }
 }
 
