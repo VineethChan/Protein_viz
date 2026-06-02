@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+path/
+
+# Local data cache (downloaded structures, UniProt entries)
+cache/
+
+# Editor / OS cruft
+.DS_Store
+.Rhistory
+*.swp
+
+# Backups
+*.backup
+*.backup.
+main.py.backup*

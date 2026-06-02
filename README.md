@@ -4,8 +4,11 @@ This tool integrates multiple data sources:
 
 ### Cancer Mutations
 - **Primary source:** cBioPortal API (Gao et al. 2013, Cerami et al. 2012)
-- **Study:** MSKCC IMPACT 2017 (10,000+ samples)
-- **Fallback:** Curated cancer hotspots from literature
+- **Studies:** counts and sample-size denominators are pooled across several
+  cohorts (MSK-IMPACT 2017 plus TCGA breast, lung-adenocarcinoma and
+  colorectal), so the reported frequency uses a real pooled denominator
+- **Fallback:** Curated cancer hotspots from literature (illustrative
+  recurrence only; no cohort denominator)
 
 ### Protein Structures
 - **Source:** AlphaFold Database v4 (Jumper et al. 2021)
@@ -25,8 +28,98 @@ This tool integrates multiple data sources:
 - Interactive 3D visualization with NGL Viewer
 - Click mutations to zoom and explore
 - Export publication-quality images (high-res PNG)
-- Export data with citations (JSON format)
 - Structure confidence visualization
+
+### Data integrity & honest statistics
+- **Real per-sample frequency** with a **Wilson score 95% confidence interval**
+  computed from the actual cohort denominator (sample-list counts), replacing
+  the previous fabricated values. Curated literature hotspots are clearly
+  labelled as illustrative (no cohort denominator).
+- **Isoform / residue-numbering reconciliation:** every mutation's wild-type
+  residue is validated against the UniProt canonical sequence; mismatches are
+  remapped via isoform sequence-context anchoring, and unverifiable positions
+  are flagged. Only validated positions are used for 3D analysis.
+- **AlphaFold coverage check:** detects when only fragment F1 is modelled (long
+  proteins) and warns which residues fall outside the structure.
+
+### Reliability & efficiency
+- Shared HTTP session with connection pooling and automatic retries
+  (exponential backoff on 429/5xx) for all UniProt / AlphaFold / cBioPortal pulls
+- Blocking network + CPU work (data assembly, Monte-Carlo pocket test) is
+  offloaded to a worker threadpool so it never blocks the async event loop
+- Disk + in-memory caching so each gene's data is assembled once and reused
+- A single consolidated UniProt entry fetch supplies sequence, domains, protein
+  name and organism (fewer round trips)
+
+### One-click data downloads
+Every piece of consolidated data is individually downloadable:
+- `Structure (PDB)` &ndash; AlphaFold model
+- `Sequence (FASTA)` &ndash; UniProt canonical sequence
+- `Mutations (CSV)` &ndash; canonical & original positions, mapping status,
+  prevalence, pooled cohort size, frequency + Wilson 95% CI, domain, pLDDT
+- `Domains (CSV)` &ndash; UniProt domain/region/motif annotations
+- `pLDDT (CSV)` &ndash; per-residue structure confidence
+- `UniProt (JSON)` &ndash; full raw UniProt entry
+- `Full bundle (JSON)` &ndash; everything in one consolidated file
+
+### Mutation pocket detection
+A user-triggered **Find Mutation Pockets** button (not run automatically on
+lookup) detects compact 3D clusters of mutated residues. Each Ca coordinate is
+taken from the AlphaFold model, residues are single-linkage clustered at a
+user-adjustable distance threshold (default 10 A), and a **prevalence-weighted
+Monte-Carlo permutation test** assigns each pocket a p-value and confidence
+level. It reports either significant pocket(s), **or** confidently states that
+no significant pocket was found.
+
+Refinements that improve correctness:
+- **Sequence-gap filter** &ndash; backbone-adjacent residues (~3.8 A apart by
+  construction) are not counted as a contact, so only genuine *tertiary*
+  clustering is reported, not trivial sequence-local runs.
+- **pLDDT filter** &ndash; residues below an AlphaFold confidence cutoff
+  (default 50) are excluded because their coordinates are unreliable.
+- **Compactness filter** &ndash; clusters whose radius of gyration exceeds a
+  threshold are rejected, removing elongated/chained groups that aren't
+  pocket-like.
+- **Prevalence weighting** &ndash; the test statistic is summed mutation
+  recurrence within a cluster, so recurrent hotspots (not just residue counts)
+  drive significance.
+
+### Reachable-surface view
+A **Show Reachable Surface** toggle renders the solvent-accessible surface so
+you can see which regions are physically reachable from outside the protein.
+Each detected pocket is also labelled *surface-reachable* or *mostly buried*
+using a lightweight C-alpha contact-number exposure proxy.
+
+### Validation benchmark
+The method is validated against independently-established cancer hotspots from
+**cancerhotspots.org** (Chang et al. 2016) and **3dhotspots.org** (Gao et al.
+2017), rather than relying on plausibility. `benchmark.py` runs the live tool
+over a panel of driver genes (KRAS, NRAS, PIK3CA, TP53, EGFR, PTEN, and the
+single-residue controls BRAF/IDH1) and reports, per gene:
+
+- **detection** &ndash; whether a statistically significant pocket was found,
+- **hotspot recall** &ndash; the fraction of known hotspot residues present in
+  the retrieved data that were captured inside a significant pocket (i.e.
+  agreement with the published hotspot set).
+
+Genes dominated by a single hotspot residue (BRAF V600, IDH1 R132) are labelled
+`single` so the benchmark does not penalise the method for correctly *not*
+manufacturing a multi-residue pocket from one site.
+
+Run it from the command line:
+
+```bash
+python benchmark.py            # full panel
+python benchmark.py KRAS,TP53  # selected genes
+```
+
+or via the API / UI:
+
+```
+GET /api/benchmark              # JSON report
+```
+
+(The **Run Hotspot Benchmark** button in the UI calls the same endpoint.)
 
 ## Citations
 
