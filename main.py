@@ -241,8 +241,14 @@ def parse_uniprot_entry(entry: Optional[Dict]) -> Dict:
     out = {
         "protein_name": None,
         "organism": None,
+        "taxon_id": None,
+        "gene_name": None,
         "sequence": None,
         "sequence_length": None,
+        "mass_da": None,
+        "function": None,
+        "keywords": [],
+        "publications": [],
         "domains": [],
     }
     if not entry:
@@ -256,13 +262,70 @@ def parse_uniprot_entry(entry: Optional[Dict]) -> Dict:
         pass
 
     try:
-        out["organism"] = entry.get("organism", {}).get("scientificName")
+        org = entry.get("organism", {})
+        out["organism"] = org.get("scientificName")
+        out["taxon_id"] = org.get("taxonId")
+    except Exception:
+        pass
+
+    try:
+        genes = entry.get("genes", [])
+        if genes:
+            out["gene_name"] = (genes[0].get("geneName") or {}).get("value")
     except Exception:
         pass
 
     seq = entry.get("sequence", {})
     out["sequence"] = seq.get("value")
     out["sequence_length"] = seq.get("length")
+    out["mass_da"] = seq.get("molWeight")
+
+    # Functional summary (first FUNCTION comment).
+    try:
+        for c in entry.get("comments", []):
+            if c.get("commentType") == "FUNCTION":
+                texts = c.get("texts", [])
+                if texts:
+                    out["function"] = texts[0].get("value")
+                break
+    except Exception:
+        pass
+
+    # Keywords (biological process / molecular function tags).
+    try:
+        out["keywords"] = [
+            k.get("name") for k in entry.get("keywords", []) if k.get("name")
+        ][:20]
+    except Exception:
+        pass
+
+    # Literature references with resolvable PubMed IDs (real, citeable sources).
+    try:
+        pubs = []
+        for ref in entry.get("references", []):
+            cit = ref.get("citation", {})
+            title = cit.get("title")
+            if not title:
+                continue
+            pmid = None
+            for x in cit.get("citationCrossReferences", []):
+                if x.get("database") == "PubMed":
+                    pmid = x.get("id")
+                    break
+            authors = cit.get("authors", []) or []
+            pubs.append(
+                {
+                    "title": title,
+                    "authors": authors[:6],
+                    "author_overflow": max(0, len(authors) - 6),
+                    "journal": cit.get("journal"),
+                    "date": cit.get("publicationDate"),
+                    "pmid": pmid,
+                }
+            )
+        out["publications"] = pubs[:25]
+    except Exception:
+        pass
 
     domains = []
     for feature in entry.get("features", []):
@@ -514,14 +577,72 @@ def extract_plddt_scores(pdb_file: Path) -> Optional[Dict]:
         return None
 
     values = list(scores.values())
+    n = len(values)
+    # AlphaFold's standard pLDDT confidence bands (EBI/DeepMind convention).
+    very_high = sum(v > 90 for v in values)
+    confident = sum(70 < v <= 90 for v in values)
+    low = sum(50 < v <= 70 for v in values)
+    very_low = sum(v <= 50 for v in values)
     return {
         "per_residue": scores,
-        "average": sum(values) / len(values),
+        "average": sum(values) / n,
         "min": min(values),
         "max": max(values),
-        "residues": len(values),
-        "high_confidence_fraction": sum(v > 90 for v in values) / len(values),
+        "residues": n,
+        "high_confidence_fraction": very_high / n,
+        "confidence_bins": {
+            "very_high": very_high,   # pLDDT > 90
+            "confident": confident,   # 70-90
+            "low": low,               # 50-70
+            "very_low": very_low,     # <= 50
+        },
     }
+
+
+def parse_structure_stats(pdb_file: Path) -> Dict:
+    """Count atoms, residues, chains and heteroatoms in a PDB file.
+
+    Used for the 'Live stats' / composition panel. AlphaFold models are a
+    single predicted chain, but we count generically so the numbers are always
+    read from the actual file rather than assumed.
+    """
+    atoms = 0
+    hetatms = 0
+    chains = set()
+    residues = set()
+    try:
+        with open(pdb_file) as f:
+            for line in f:
+                if line.startswith("ATOM"):
+                    atoms += 1
+                    chain = line[21:22].strip() or "A"
+                    chains.add(chain)
+                    residues.add((chain, line[22:26].strip()))
+                elif line.startswith("HETATM"):
+                    hetatms += 1
+    except Exception:
+        return {"atoms": 0, "residues": 0, "chains": 0, "hetatms": 0}
+    return {
+        "atoms": atoms,
+        "residues": len(residues),
+        "chains": len(chains),
+        "hetatms": hetatms,
+    }
+
+
+def amino_acid_composition(sequence: Optional[str]) -> List[Dict]:
+    """Per-residue-type composition of the canonical sequence (count + percent),
+    sorted most-frequent first. Purely derived from the sequence, no network."""
+    if not sequence:
+        return []
+    total = len(sequence)
+    counts: Dict[str, int] = {}
+    for ch in sequence.upper():
+        counts[ch] = counts.get(ch, 0) + 1
+    return [
+        {"aa": aa, "count": c, "percent": round(100.0 * c / total, 1)}
+        for aa, c in sorted(counts.items(), key=lambda x: x[1], reverse=True)
+    ]
 
 
 def parse_ca_coordinates(pdb_file: Path) -> Dict[int, Tuple[float, float, float]]:
@@ -782,6 +903,7 @@ def build_gene_data(gene: str, force: bool = False) -> GeneData:
         data_source = "No mutation data (structure only)"
 
     confidence = extract_plddt_scores(pdb)
+    structure_stats = parse_structure_stats(pdb)
 
     # AlphaFold serves proteins >2700 aa as overlapping fragments; we fetch only
     # fragment F1, so for very long proteins the model covers a prefix of the
@@ -822,13 +944,21 @@ def build_gene_data(gene: str, force: bool = False) -> GeneData:
         uniprot_id=uniprot_id,
         protein_name=parsed["protein_name"],
         organism=parsed["organism"],
+        taxon_id=parsed["taxon_id"],
+        gene_name=parsed["gene_name"],
         sequence=parsed["sequence"],
         sequence_length=parsed["sequence_length"],
+        mass_da=parsed["mass_da"],
+        function=parsed["function"],
+        keywords=parsed["keywords"],
+        publications=parsed["publications"],
         pdb_path=pdb,
         pdb_file=pdb.name,
         mutations=mutations,
         domains=domains,
         plddt=confidence,
+        structure_stats=structure_stats,
+        aa_composition=amino_acid_composition(parsed["sequence"]),
         uniprot_entry=entry,
         data_source=data_source,
         mapping_summary=mapping_summary,
@@ -1206,7 +1336,17 @@ async def visualize(gene: str):
         metadata={
             "mutation_source": data.data_source,
             "structure_source": "AlphaFold Database (Jumper et al. 2021)",
+            "structure_method": "AlphaFold2 computational prediction (not experimental)",
             "domain_source": "UniProt Knowledgebase",
+            "gene_name": getattr(data, "gene_name", None),
+            "taxon_id": getattr(data, "taxon_id", None),
+            "mass_da": getattr(data, "mass_da", None),
+            "function": getattr(data, "function", None),
+            "keywords": getattr(data, "keywords", None),
+            "publications": getattr(data, "publications", None),
+            "structure_stats": getattr(data, "structure_stats", None),
+            "confidence_bins": (data.plddt or {}).get("confidence_bins") if data.plddt else None,
+            "aa_composition": getattr(data, "aa_composition", None),
             "residue_mapping": getattr(data, "mapping_summary", None),
             "structure_coverage": getattr(data, "coverage", None),
             "timestamp": data.built_at,
@@ -1407,10 +1547,19 @@ async def download_bundle(gene: str):
         "gene": data.gene,
         "uniprot_id": data.uniprot_id,
         "protein_name": data.protein_name,
+        "gene_name": getattr(data, "gene_name", None),
         "organism": data.organism,
+        "taxon_id": getattr(data, "taxon_id", None),
         "sequence_length": data.sequence_length,
+        "mass_da": getattr(data, "mass_da", None),
+        "function": getattr(data, "function", None),
+        "keywords": getattr(data, "keywords", None),
+        "publications": getattr(data, "publications", None),
         "sequence": data.sequence,
         "structure_file": data.pdb_file,
+        "structure_method": "AlphaFold2 computational prediction (not experimental)",
+        "structure_stats": getattr(data, "structure_stats", None),
+        "aa_composition": getattr(data, "aa_composition", None),
         "mutation_source": data.data_source,
         "residue_mapping": getattr(data, "mapping_summary", None),
         "structure_coverage": getattr(data, "coverage", None),
@@ -1438,374 +1587,634 @@ INDEX_HTML = """
 <html>
 <head>
 <meta charset="utf-8">
-<title>Protein Mutation Viewer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MutationViz 3D &mdash; Cancer Mutation Structure Explorer</title>
 <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
 <style>
-body { margin:0; font-family: Arial, sans-serif; }
-#viewport { width:100vw; height:100vh; }
-.controls {
-  position:absolute;
-  top:10px;
-  left:10px;
-  background:white;
-  padding:15px;
-  z-index:10;
-  max-height:94vh;
-  overflow-y:auto;
-  border-radius:8px;
-  box-shadow:0 2px 8px rgba(0,0,0,0.2);
-  max-width:360px;
-  transition: background 0.2s, color 0.2s;
+:root {
+  --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --border:#2b3441;
+  --text:#e6edf3; --muted:#8b98a5; --accent:#39d0d8; --accent2:#a371f7;
+  --hot:#ff5c5c; --warn:#f0b429; --ok:#4ac97e;
 }
-body.dark-mode .controls { background:#2d2d2d; color:#e0e0e0; }
-.controls h3 { margin:0 0 10px 0; font-size:18px; }
-.controls input {
-  padding:8px;
-  width:150px;
-  border:2px solid #3498db;
-  border-radius:4px;
-  font-size:15px;
+* { box-sizing:border-box; }
+body {
+  margin:0; background:var(--bg); color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  height:100vh; overflow:hidden;
 }
-.controls button {
-  padding:8px 12px;
-  background:#3498db;
-  color:white;
-  border:none;
-  border-radius:4px;
-  cursor:pointer;
-  margin:2px;
-  font-size:14px;
+.mono { font-family:"SF Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,monospace; }
+button { font-family:inherit; }
+
+/* ---------- Top bar ---------- */
+.topbar {
+  display:flex; align-items:center; gap:16px; height:56px; padding:0 16px;
+  background:linear-gradient(90deg,#111722,#161b22); border-bottom:1px solid var(--border);
 }
-.controls button:hover { background:#2980b9; }
-.controls button.active { background:#27ae60; }
-.controls button.pocket-btn { background:#8e44ad; }
-.controls button.pocket-btn:hover { background:#7d3c98; }
-.section-label { font-size:12px; text-transform:uppercase; letter-spacing:0.5px; color:#95a5a6; margin:12px 0 4px; }
-.download-grid { display:flex; flex-wrap:wrap; gap:4px; }
-.download-grid button { background:#16a085; font-size:12px; padding:6px 9px; }
-.download-grid button:hover { background:#138d75; }
-.download-grid button.bundle { background:#e67e22; }
-.download-grid button.bundle:hover { background:#ca6f1e; }
-.collapsible-header {
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  cursor:pointer;
-  padding:8px 0;
-  font-size:17px;
-  font-weight:bold;
-  user-select:none;
+.brand { display:flex; align-items:center; gap:10px; font-weight:700; letter-spacing:0.3px; }
+.brand .logo {
+  width:30px; height:30px; border-radius:7px;
+  background:linear-gradient(135deg,var(--accent),var(--accent2));
+  display:flex; align-items:center; justify-content:center; font-size:16px;
 }
-.collapsible-header:hover { opacity:0.8; }
-.collapsible-header .toggle-icon { font-size:14px; transition:transform 0.2s; }
-.panel { overflow-y:auto; overflow-x:hidden; max-height:360px; transition:max-height 0.3s ease; }
-.panel.collapsed { max-height:0 !important; overflow:hidden !important; }
-.mutation {
-  cursor:pointer;
-  padding:10px;
-  border-bottom:1px solid #eee;
-  font-size:16px;
+.brand small { display:block; font-size:9px; letter-spacing:1.5px; color:var(--muted); font-weight:600; text-transform:uppercase; }
+.search { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
+.search input {
+  background:var(--panel2); border:1px solid var(--border); color:var(--text);
+  padding:8px 12px; border-radius:7px; font-size:14px; width:230px; outline:none;
 }
-body.dark-mode .mutation { border-color:#444; }
-.mutation:hover { background:#f0f0f0; }
-body.dark-mode .mutation:hover { background:#3d3d3d; }
-.mutation.in-pocket { border-left:4px solid #8e44ad; }
-.mutation .name { font-weight:bold; color:#2c3e50; font-size:17px; }
-body.dark-mode .mutation .name { color:#e8e8e8; }
-.mutation .details { font-size:15px; color:#7f8c8d; margin-top:4px; }
-body.dark-mode .mutation .details { color:#b0b0b0; }
-.mutation .conf {
-  display:inline-block;
-  padding:3px 8px;
-  border-radius:3px;
-  font-size:13px;
-  margin-left:6px;
+.search input:focus { border-color:var(--accent); }
+.search .load {
+  background:var(--accent); color:#03222b; border:none; padding:8px 16px;
+  border-radius:7px; font-weight:700; cursor:pointer; font-size:12px; letter-spacing:0.5px;
 }
-.conf-high { background:#d4edda; color:#155724; }
-body.dark-mode .conf-high { background:#1e4620; color:#a3d9a5; }
-.conf-med { background:#fff3cd; color:#856404; }
-body.dark-mode .conf-med { background:#5c4a00; color:#ffeeba; }
-.conf-low { background:#f8d7da; color:#721c24; }
-body.dark-mode .conf-low { background:#5c1a1f; color:#f5c6cb; }
-.map-badge {
-  display:inline-block;
-  padding:2px 6px;
-  border-radius:3px;
-  font-size:11px;
-  margin-left:6px;
-  vertical-align:middle;
+.search .load:hover { filter:brightness(1.1); }
+.examples { display:flex; gap:6px; }
+.chip {
+  background:var(--panel2); border:1px solid var(--border); color:var(--muted);
+  padding:5px 10px; border-radius:6px; cursor:pointer; font-size:12px; font-weight:600;
 }
-.map-remap { background:#d1ecf1; color:#0c5460; }
-body.dark-mode .map-remap { background:#0c3a44; color:#a8dbe4; }
-.map-unmapped { background:#f8d7da; color:#721c24; }
-body.dark-mode .map-unmapped { background:#5c1a1f; color:#f5c6cb; }
-.map-unver { background:#e2e3e5; color:#383d41; }
-body.dark-mode .map-unver { background:#3a3a3a; color:#c8c8c8; }
-.info {
-  margin:10px 0;
-  padding:10px;
-  background:#f8f9fa;
-  border-radius:4px;
-  font-size:15px;
+.chip:hover { color:var(--text); border-color:var(--accent); }
+.status { margin-left:auto; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); }
+.dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+.dot.ok { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+.dot.busy { background:var(--warn); box-shadow:0 0 8px var(--warn); }
+.dot.err { background:var(--hot); box-shadow:0 0 8px var(--hot); }
+
+/* ---------- Layout ---------- */
+.layout { display:grid; grid-template-columns:240px 1fr 46%; height:calc(100vh - 56px); }
+.col { overflow-y:auto; height:100%; }
+.col::-webkit-scrollbar { width:9px; }
+.col::-webkit-scrollbar-thumb { background:#2b3441; border-radius:5px; }
+.sidebar { background:var(--panel); border-right:1px solid var(--border); padding:14px; }
+.center { background:var(--bg); border-right:1px solid var(--border); }
+.viewer-col { position:relative; background:#05070a; }
+
+.grp { margin-bottom:18px; }
+.grp-title { font-size:10px; letter-spacing:1.5px; text-transform:uppercase; color:var(--muted); margin-bottom:8px; font-weight:700; }
+.btn-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.opt {
+  background:var(--panel2); border:1px solid var(--border); color:var(--text);
+  padding:8px 6px; border-radius:6px; cursor:pointer; font-size:12px; text-align:center;
 }
-body.dark-mode .info { background:#3d3d3d; color:#e0e0e0; }
-#pocketResults { margin:8px 0; font-size:14px; }
-.pocket-verdict {
-  padding:10px;
-  border-radius:4px;
-  margin-bottom:8px;
-  line-height:1.4;
+.opt:hover { border-color:var(--accent); }
+.opt.active { background:var(--accent); color:#03222b; border-color:var(--accent); font-weight:700; }
+.act {
+  display:block; width:100%; margin-bottom:6px; text-align:left;
+  background:var(--panel2); border:1px solid var(--border); color:var(--text);
+  padding:8px 10px; border-radius:6px; cursor:pointer; font-size:12px;
 }
-.pocket-verdict.found { background:#ede7f6; border-left:4px solid #8e44ad; color:#4a235a; }
-.pocket-verdict.none { background:#eaf2f8; border-left:4px solid #2980b9; color:#1b4f72; }
-.pocket-verdict.warn { background:#fef9e7; border-left:4px solid #f1c40f; color:#7d6608; }
-body.dark-mode .pocket-verdict.found { background:#3a2a4a; color:#d7bde2; }
-body.dark-mode .pocket-verdict.none { background:#1a3a5c; color:#aed6f1; }
-body.dark-mode .pocket-verdict.warn { background:#4a4012; color:#f9e79f; }
-.pocket-card {
-  background:#f4ecf7;
-  border-radius:4px;
-  padding:8px;
-  margin-bottom:6px;
-  font-size:13px;
+.act:hover { border-color:var(--accent); }
+.act.active { border-color:var(--accent2); color:#fff; }
+
+.stats { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.stat { background:var(--panel2); border:1px solid var(--border); border-radius:7px; padding:8px 10px; }
+.stat .v { font-size:18px; font-weight:700; color:var(--accent); }
+.stat .k { font-size:9px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
+
+/* ---------- Tabs ---------- */
+.tabs { display:flex; gap:2px; padding:10px 14px 0; border-bottom:1px solid var(--border); position:sticky; top:0; background:var(--bg); z-index:5; flex-wrap:wrap; }
+.tab {
+  background:none; border:none; color:var(--muted); padding:8px 12px; cursor:pointer;
+  font-size:12px; font-weight:600; border-bottom:2px solid transparent;
 }
-body.dark-mode .pocket-card { background:#352a40; }
-.pocket-card .pk-title { font-weight:bold; color:#6c3483; }
-body.dark-mode .pocket-card .pk-title { color:#d2b4de; }
-.spinner { font-size:13px; color:#8e44ad; }
-.citations {
-  margin-top:15px;
-  padding:10px;
-  background:#e3f2fd;
-  border-radius:4px;
-  font-size:13px;
-  color:#1565c0;
+.tab:hover { color:var(--text); }
+.tab.active { color:var(--accent); border-bottom-color:var(--accent); }
+.tab-body { padding:16px; display:none; }
+.tab-body.active { display:block; }
+
+.row { display:flex; padding:7px 0; border-bottom:1px solid var(--border); font-size:13px; }
+.row .k { width:130px; color:var(--muted); flex:0 0 130px; }
+.row .val { flex:1; color:var(--text); word-break:break-word; }
+.card-title { font-size:12px; letter-spacing:1px; text-transform:uppercase; color:var(--accent); margin:18px 0 8px; font-weight:700; }
+.note { font-size:12px; color:var(--muted); line-height:1.5; }
+.tagrow { display:flex; flex-wrap:wrap; gap:6px; }
+.tag { background:var(--panel2); border:1px solid var(--border); color:var(--muted); padding:3px 8px; border-radius:12px; font-size:11px; }
+.warnbox { background:rgba(240,180,41,0.12); border:1px solid var(--warn); color:#f7d774; padding:10px; border-radius:7px; font-size:12px; margin-top:10px; }
+
+/* confidence bins bar */
+.confbar { display:flex; height:22px; border-radius:5px; overflow:hidden; margin:6px 0; }
+.confbar span { display:block; }
+.legend { display:flex; gap:14px; flex-wrap:wrap; font-size:11px; color:var(--muted); }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:middle; }
+
+/* mutations */
+.mutation { cursor:pointer; padding:10px; border:1px solid var(--border); border-radius:7px; margin-bottom:6px; background:var(--panel); }
+.mutation:hover { border-color:var(--accent); }
+.mutation.in-pocket { border-left:3px solid var(--accent2); }
+.mutation .name { font-weight:700; font-size:14px; }
+.mutation .details { font-size:12px; color:var(--muted); margin-top:4px; line-height:1.5; }
+.mutation .conf { display:inline-block; padding:2px 7px; border-radius:4px; font-size:11px; margin-left:6px; }
+.conf-high { background:rgba(74,201,126,0.18); color:var(--ok); }
+.conf-med { background:rgba(240,180,41,0.18); color:var(--warn); }
+.conf-low { background:rgba(255,92,92,0.18); color:var(--hot); }
+.map-badge { display:inline-block; padding:2px 6px; border-radius:4px; font-size:10px; margin-left:6px; vertical-align:middle; }
+.map-remap { background:rgba(57,208,216,0.18); color:var(--accent); }
+.map-unmapped { background:rgba(255,92,92,0.18); color:var(--hot); }
+.map-unver { background:var(--panel2); color:var(--muted); }
+
+/* pockets */
+#pocketResults { margin:12px 0; font-size:13px; }
+.pocket-verdict { padding:11px; border-radius:7px; margin-bottom:10px; line-height:1.5; font-size:13px; border:1px solid var(--border); }
+.pocket-verdict.found { background:rgba(163,113,247,0.12); border-color:var(--accent2); color:#d7c6f7; }
+.pocket-verdict.none { background:rgba(57,208,216,0.10); border-color:var(--accent); color:#aee9ec; }
+.pocket-verdict.warn { background:rgba(240,180,41,0.12); border-color:var(--warn); color:#f7d774; }
+.pocket-card { background:var(--panel); border:1px solid var(--border); border-radius:7px; padding:10px; margin-bottom:8px; font-size:12px; line-height:1.6; }
+.pocket-card .pk-title { font-weight:700; color:var(--accent2); margin-bottom:3px; }
+.spinner { font-size:13px; color:var(--accent); }
+.inline-btn { background:var(--panel2); border:1px solid var(--border); color:var(--text); padding:5px 10px; border-radius:6px; cursor:pointer; font-size:12px; }
+.inline-btn:hover { border-color:var(--accent); }
+.primary { background:var(--accent2); color:#fff; border:none; padding:9px 14px; border-radius:7px; cursor:pointer; font-weight:700; font-size:13px; }
+.primary:hover { filter:brightness(1.1); }
+.primary:disabled { opacity:0.5; cursor:not-allowed; }
+input.num { background:var(--panel2); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:6px; width:56px; }
+
+/* downloads */
+.download-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.download-grid button { background:var(--panel2); border:1px solid var(--border); color:var(--text); padding:10px; border-radius:7px; cursor:pointer; font-size:12px; text-align:left; }
+.download-grid button:hover { border-color:var(--accent); }
+.download-grid button.bundle { background:rgba(163,113,247,0.15); border-color:var(--accent2); color:#d7c6f7; font-weight:700; }
+
+/* publications */
+.pub { padding:10px 0; border-bottom:1px solid var(--border); font-size:12px; }
+.pub .t { color:var(--text); font-weight:600; line-height:1.4; }
+.pub .m { color:var(--muted); margin-top:3px; }
+.pub a { color:var(--accent); text-decoration:none; }
+.pub a:hover { text-decoration:underline; }
+
+/* viewer overlay + sequence */
+#viewport { width:100%; height:70%; }
+.viewer-title {
+  position:absolute; top:12px; left:14px; z-index:6; pointer-events:none;
+  background:rgba(5,7,10,0.6); border:1px solid var(--border); border-radius:8px; padding:8px 12px;
 }
-body.dark-mode .citations { background:#1a3a5c; color:#90caf9; }
+.viewer-title .g { font-size:18px; font-weight:700; }
+.viewer-title .s { font-size:11px; color:var(--muted); }
+.seq-panel { height:30%; border-top:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; }
+.seq-head { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-bottom:1px solid var(--border); font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
+.seq-body { flex:1; overflow:auto; padding:10px 12px; font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace; font-size:12px; line-height:1.9; letter-spacing:1px; word-break:break-all; }
+.seq-mut { background:var(--hot); color:#fff; border-radius:2px; cursor:pointer; padding:0 1px; }
+.seq-pocket { outline:2px solid var(--accent2); border-radius:2px; }
+.seq-legend { font-size:10px; color:var(--muted); padding:4px 12px; }
+.empty { color:var(--muted); font-size:13px; padding:20px; text-align:center; }
 </style>
 </head>
 <body>
-<div class="controls">
-<h3>Cancer Mutation Visualizer</h3>
-<div>
-<input id="gene" value="TP53" placeholder="Gene symbol">
-<button onclick="loadGene()">Load</button>
+<div class="topbar">
+  <div class="brand">
+    <div class="logo">&#129516;</div>
+    <div>MutationViz 3D<small>Cancer Mutation Structure Explorer</small></div>
+  </div>
+  <div class="search">
+    <input id="gene" value="TP53" placeholder="Gene symbol (e.g. TP53, KRAS)"
+           onkeydown="if(event.key==='Enter')loadGene()">
+    <button class="load" onclick="loadGene()">LOAD</button>
+  </div>
+  <div class="examples" id="examples"></div>
+  <div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Ready</span></div>
 </div>
 
-<div style="margin:10px 0;">
-<button onclick="toggleConfidence()" id="confBtn">Show Confidence</button>
-<button onclick="toggleSurface()" id="surfaceBtn">Show Reachable Surface</button>
-<button onclick="exportImage()">Export PNG</button>
-<button onclick="toggleDarkMode()" id="darkBtn">Dark Mode</button>
-</div>
+<div class="layout">
+  <!-- LEFT: controls -->
+  <div class="col sidebar">
+    <div class="grp">
+      <div class="grp-title">Render Style</div>
+      <div class="btn-grid" id="styleGrid"></div>
+    </div>
+    <div class="grp">
+      <div class="grp-title">Color Scheme</div>
+      <div class="btn-grid" id="colorGrid"></div>
+    </div>
+    <div class="grp">
+      <div class="grp-title">Actions</div>
+      <button class="act" onclick="resetView()">Reset View</button>
+      <button class="act" id="spinBtn" onclick="toggleSpin()">Start Auto-Spin</button>
+      <button class="act" id="surfaceBtn" onclick="toggleSurface()">Show Reachable Surface</button>
+      <button class="act" onclick="toggleBackground()">Toggle Background</button>
+      <button class="act" onclick="exportImage()">Export PNG</button>
+      <button class="act" onclick="dl('structure_pdb')">Download PDB</button>
+    </div>
+    <div class="grp">
+      <div class="grp-title">Live Stats</div>
+      <div class="stats">
+        <div class="stat"><div class="v" id="statAtoms">-</div><div class="k">Atoms</div></div>
+        <div class="stat"><div class="v" id="statResidues">-</div><div class="k">Residues</div></div>
+        <div class="stat"><div class="v" id="statChains">-</div><div class="k">Chains</div></div>
+        <div class="stat"><div class="v" id="statMutations">-</div><div class="k">Mutations</div></div>
+      </div>
+    </div>
+  </div>
 
-<div id="info" style="display:none;" class="info"></div>
+  <!-- CENTER: tabbed data -->
+  <div class="col center">
+    <div class="tabs" id="tabs">
+      <button class="tab active" data-tab="overview" onclick="switchTab('overview')">Overview</button>
+      <button class="tab" data-tab="biology" onclick="switchTab('biology')">Biology</button>
+      <button class="tab" data-tab="structure" onclick="switchTab('structure')">Structure</button>
+      <button class="tab" data-tab="mutations" onclick="switchTab('mutations')">Mutations</button>
+      <button class="tab" data-tab="pockets" onclick="switchTab('pockets')">Pockets</button>
+      <button class="tab" data-tab="publications" onclick="switchTab('publications')">Publications</button>
+      <button class="tab" data-tab="downloads" onclick="switchTab('downloads')">Downloads</button>
+    </div>
 
-<div class="section-label">Mutation Pocket Detection</div>
-<div>
-<button class="pocket-btn" id="pocketBtn" onclick="findPockets()">Find Mutation Pockets</button>
-<label style="font-size:12px;">radius
-<input id="epsInput" type="number" value="10" min="4" max="25" step="1" style="width:46px;padding:4px;border-width:1px;">A</label>
-</div>
-<div id="pocketResults"></div>
+    <div class="tab-body active" id="tab-overview"><div class="empty">Loading&hellip;</div></div>
+    <div class="tab-body" id="tab-biology"></div>
+    <div class="tab-body" id="tab-structure"></div>
 
-<div class="section-label">Method Validation</div>
-<div>
-<button id="benchBtn" onclick="runBenchmark()" style="background:#34495e;">Run Hotspot Benchmark</button>
-</div>
-<div id="benchResults" style="font-size:12px;margin-top:6px;"></div>
+    <div class="tab-body" id="tab-mutations">
+      <div id="mutSummary" class="note" style="margin-bottom:10px;"></div>
+      <div id="mutations"></div>
+    </div>
 
-<div class="section-label">Download Data (one click)</div>
-<div class="download-grid" id="downloads">
-<button onclick="dl('structure_pdb')">Structure (PDB)</button>
-<button onclick="dl('sequence_fasta')">Sequence (FASTA)</button>
-<button onclick="dl('mutations_csv')">Mutations (CSV)</button>
-<button onclick="dl('domains_csv')">Domains (CSV)</button>
-<button onclick="dl('plddt_csv')">pLDDT (CSV)</button>
-<button onclick="dl('uniprot_json')">UniProt (JSON)</button>
-<button class="bundle" onclick="dl('bundle_json')">Full bundle (JSON)</button>
-</div>
+    <div class="tab-body" id="tab-pockets">
+      <div class="card-title">Mutation Pocket Detection</div>
+      <p class="note">Finds compact 3D clusters of recurrently-mutated residues and assigns a
+      confidence via a prevalence-weighted Monte-Carlo permutation test. Not run automatically.</p>
+      <div style="display:flex;align-items:center;gap:10px;margin:10px 0;">
+        <button class="primary" id="pocketBtn" onclick="findPockets()">Find Mutation Pockets</button>
+        <label class="note">Contact radius
+          <input id="epsInput" class="num" type="number" value="10" min="4" max="25" step="1"> &#8491;</label>
+      </div>
+      <div id="pocketResults"></div>
+      <div class="card-title" style="margin-top:22px;">Method Validation</div>
+      <p class="note">Benchmarks pocket detection against independently-established cancer hotspots
+      (cancerhotspots.org / 3dhotspots.org). Runs live over a driver-gene panel.</p>
+      <button class="inline-btn" id="benchBtn" onclick="runBenchmark()">Run Hotspot Benchmark</button>
+      <div id="benchResults" style="font-size:12px;margin-top:10px;"></div>
+    </div>
 
-<div class="collapsible-header" onclick="togglePanel('mutationsPanel','mutationsToggle')">
-  <span>Mutations</span>
-  <span class="toggle-icon" id="mutationsToggle">v</span>
-</div>
-<div class="panel" id="mutationsPanel">
-<div id="mutations"></div>
-</div>
+    <div class="tab-body" id="tab-publications"></div>
 
-<div class="citations">
-<strong>Data Sources:</strong><br>
-- Structures: AlphaFold DB (Jumper et al. 2021)<br>
-- Mutations: cBioPortal API (Gao et al. 2013)<br>
-- Domains/Sequence: UniProt<br>
-<br>
-<strong>References:</strong><br>
-Jumper et al. (2021) Nature 596:583-589<br>
-Gao et al. (2013) Sci Signal 6:pl1<br>
-Cerami et al. (2012) Cancer Discov 2:401-404
-</div>
-</div>
+    <div class="tab-body" id="tab-downloads">
+      <div class="card-title">One-Click Data Downloads</div>
+      <p class="note">Every consolidated artifact is individually downloadable.</p>
+      <div class="download-grid" id="downloads">
+        <button onclick="dl('structure_pdb')">Structure (PDB)</button>
+        <button onclick="dl('sequence_fasta')">Sequence (FASTA)</button>
+        <button onclick="dl('mutations_csv')">Mutations (CSV)</button>
+        <button onclick="dl('domains_csv')">Domains (CSV)</button>
+        <button onclick="dl('plddt_csv')">pLDDT (CSV)</button>
+        <button onclick="dl('uniprot_json')">UniProt (JSON)</button>
+        <button class="bundle" onclick="dl('bundle_json')">Full bundle (JSON)</button>
+      </div>
+    </div>
+  </div>
 
-<div id="viewport"></div>
+  <!-- RIGHT: 3D viewer + sequence -->
+  <div class="viewer-col">
+    <div class="viewer-title">
+      <div class="g" id="vTitle">&mdash;</div>
+      <div class="s" id="vSub">Load a gene to begin</div>
+    </div>
+    <div id="viewport"></div>
+    <div class="seq-panel">
+      <div class="seq-head">
+        <span>Amino Acid Sequence</span>
+        <button class="inline-btn" onclick="copyFasta()">Copy FASTA</button>
+      </div>
+      <div class="seq-body mono" id="seqBody"><div class="empty">&mdash;</div></div>
+      <div class="seq-legend"><span class="seq-mut">&nbsp;A&nbsp;</span> mutated residue &bull;
+        <span style="outline:2px solid var(--accent2);border-radius:2px;">&nbsp;A&nbsp;</span> in significant pocket &bull; click a residue to zoom</div>
+    </div>
+  </div>
+</div>
 
 <script>
-let stage = new NGL.Stage("viewport", {backgroundColor: "white"});
+let stage = new NGL.Stage("viewport", {backgroundColor: "#05070a"});
 let structureComp = null;
 let currentData = null;
-let showingConfidence = false;
 let showingSurface = false;
-let darkMode = false;
+let spinning = false;
+let darkBg = true;
 let pocketPositions = [];
+let currentStyle = "cartoon";
+let currentColor = "chainid";
 
-const POCKET_COLORS = ["#8e44ad", "#16a085", "#e67e22", "#2980b9", "#c0392b", "#d35400"];
+const POCKET_COLORS = ["#a371f7", "#39d0d8", "#f0b429", "#4ac97e", "#ff5c5c", "#ff8c00"];
+const EXAMPLES = ["TP53", "KRAS", "EGFR", "BRAF", "PIK3CA", "PTEN"];
+const STYLES = [
+  {id:"cartoon", label:"Cartoon"}, {id:"surface", label:"Surface"},
+  {id:"ball+stick", label:"Ball+Stick"}, {id:"spacefill", label:"Spacefill"},
+  {id:"backbone", label:"Backbone"}, {id:"licorice", label:"Licorice"}
+];
+const COLORS = [
+  {id:"chainid", label:"Chain"}, {id:"sstruc", label:"Sec. Struct"},
+  {id:"hydrophobicity", label:"Hydrophobic"}, {id:"bfactor", label:"pLDDT"},
+  {id:"residueindex", label:"Residue #"}, {id:"resname", label:"Residue"}
+];
 
 window.addEventListener("resize", () => stage.handleResize());
 
-function togglePanel(panelId, iconId) {
-    const panel = document.getElementById(panelId);
-    const icon = document.getElementById(iconId);
-    const collapsed = panel.classList.toggle("collapsed");
-    icon.textContent = collapsed ? ">" : "v";
+function setStatus(state, text) {
+  const dot = document.getElementById("statusDot");
+  dot.className = "dot" + (state ? " " + state : "");
+  document.getElementById("statusText").textContent = text;
 }
 
-function toggleDarkMode() {
-    darkMode = !darkMode;
-    document.body.classList.toggle("dark-mode", darkMode);
-    document.getElementById("darkBtn").textContent = darkMode ? "Light Mode" : "Dark Mode";
-    stage.setParameters({ backgroundColor: darkMode ? "#1a1a1a" : "white" });
-    if (structureComp && !showingConfidence) renderBaseRepresentation();
+function buildControls() {
+  document.getElementById("examples").innerHTML = EXAMPLES.map(g =>
+    `<span class="chip" onclick="quickLoad('${g}')">${g}</span>`).join("");
+  document.getElementById("styleGrid").innerHTML = STYLES.map(s =>
+    `<button class="opt${s.id===currentStyle?' active':''}" data-style="${s.id}" onclick="setStyle('${s.id}')">${s.label}</button>`).join("");
+  document.getElementById("colorGrid").innerHTML = COLORS.map(c =>
+    `<button class="opt${c.id===currentColor?' active':''}" data-color="${c.id}" onclick="setColor('${c.id}')">${c.label}</button>`).join("");
+}
+
+function quickLoad(g) { document.getElementById("gene").value = g; loadGene(); }
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".tab-body").forEach(b => b.classList.toggle("active", b.id === "tab-" + name));
+}
+
+function setStyle(id) {
+  currentStyle = id;
+  document.querySelectorAll("[data-style]").forEach(b => b.classList.toggle("active", b.dataset.style === id));
+  renderBaseRepresentation();
+}
+
+function setColor(id) {
+  currentColor = id;
+  document.querySelectorAll("[data-color]").forEach(b => b.classList.toggle("active", b.dataset.color === id));
+  renderBaseRepresentation();
+}
+
+function resetView() { if (stage) stage.autoView(600); }
+
+function toggleSpin() {
+  spinning = !spinning;
+  stage.setSpin(spinning);
+  document.getElementById("spinBtn").textContent = spinning ? "Stop Auto-Spin" : "Start Auto-Spin";
+  document.getElementById("spinBtn").classList.toggle("active", spinning);
+}
+
+function toggleBackground() {
+  darkBg = !darkBg;
+  stage.setParameters({ backgroundColor: darkBg ? "#05070a" : "#ffffff" });
 }
 
 function mutationColor(m) {
-    return m.selection_intensity > 10 ? "#ff3333"
-         : m.selection_intensity > 5 ? "#ff8c00"
-         : "#ffd700";
+  return m.selection_intensity > 10 ? "#ff3333"
+       : m.selection_intensity > 5 ? "#ff8c00"
+       : "#ffd700";
+}
+
+function baseColorParams() {
+  if (currentColor === "bfactor") return { colorScheme: "bfactor", colorScale: "RdYlGn" };
+  return { colorScheme: currentColor };
 }
 
 function renderBaseRepresentation() {
-    if (!structureComp) return;
-    structureComp.removeAllRepresentations();
-    structureComp.addRepresentation("cartoon", { color: darkMode ? "#555" : "lightgray" });
-    if (currentData) {
-        currentData.mutations.forEach(m => {
-            structureComp.addRepresentation("spacefill", {
-                sele: m.position.toString(),
-                color: mutationColor(m),
-                radius: 1.5
-            });
-        });
-    }
-    // Re-apply pocket highlights if any are active.
-    pocketPositions.forEach((positions, idx) => {
-        const color = POCKET_COLORS[idx % POCKET_COLORS.length];
-        positions.forEach(p => {
-            structureComp.addRepresentation("spacefill", {
-                sele: p.toString(), color: color, radius: 2.1
-            });
-        });
+  if (!structureComp) return;
+  structureComp.removeAllRepresentations();
+  structureComp.addRepresentation(currentStyle, baseColorParams());
+  if (currentData) {
+    currentData.mutations.forEach(m => {
+      structureComp.addRepresentation("spacefill", {
+        sele: m.position.toString(), color: mutationColor(m), radius: 1.5
+      });
     });
-    // Re-apply the solvent-accessible ("reachable") surface if toggled on.
-    if (showingSurface) {
-        structureComp.addRepresentation("surface", {
-            surfaceType: "av",
-            opacity: 0.25,
-            color: darkMode ? "#7fa6d6" : "#88aacc",
-            side: "front"
-        });
-    }
+  }
+  pocketPositions.forEach((positions, idx) => {
+    const color = POCKET_COLORS[idx % POCKET_COLORS.length];
+    positions.forEach(p => {
+      structureComp.addRepresentation("spacefill", { sele: p.toString(), color: color, radius: 2.1 });
+    });
+  });
+  if (showingSurface) {
+    structureComp.addRepresentation("surface", {
+      surfaceType: "av", opacity: 0.22, color: "#88aacc", side: "front"
+    });
+  }
 }
 
 function toggleSurface() {
-    if (!structureComp) { alert("Load a gene first."); return; }
-    showingSurface = !showingSurface;
-    document.getElementById("surfaceBtn").classList.toggle("active", showingSurface);
-    // Surface only makes sense over the plain cartoon view, not the
-    // bfactor-confidence view, so drop confidence mode if it was on.
-    showingConfidence = false;
-    document.getElementById("confBtn").classList.remove("active");
-    renderBaseRepresentation();
+  if (!structureComp) { alert("Load a gene first."); return; }
+  showingSurface = !showingSurface;
+  document.getElementById("surfaceBtn").classList.toggle("active", showingSurface);
+  renderBaseRepresentation();
+}
+
+function fmtMass(da) {
+  if (!da) return "N/A";
+  return (da / 1000).toFixed(1) + " kDa";
+}
+
+function renderOverview() {
+  const d = currentData, meta = d.metadata;
+  document.getElementById("tab-overview").innerHTML = `
+    <div class="card-title">Identity</div>
+    <div class="row"><div class="k">Gene</div><div class="val">${d.gene}</div></div>
+    <div class="row"><div class="k">Protein</div><div class="val">${d.protein_name || "N/A"}</div></div>
+    <div class="row"><div class="k">UniProt</div><div class="val"><a class="pub" href="https://www.uniprot.org/uniprotkb/${d.uniprot_id}" target="_blank" style="color:var(--accent);text-decoration:none;">${d.uniprot_id}</a></div></div>
+    <div class="row"><div class="k">Organism</div><div class="val">${d.organism || "N/A"}${meta.taxon_id ? " (NCBI:" + meta.taxon_id + ")" : ""}</div></div>
+    <div class="row"><div class="k">Length</div><div class="val">${d.sequence_length || "N/A"} aa</div></div>
+    <div class="row"><div class="k">Mol. weight</div><div class="val">${fmtMass(meta.mass_da)}</div></div>
+    <div class="row"><div class="k">Mutations</div><div class="val">${d.mutations.length} (${meta.mutation_source})</div></div>
+    <div class="row"><div class="k">Domains</div><div class="val">${d.domains.length} annotated</div></div>
+    <div class="card-title">Data Provenance</div>
+    <p class="note">
+      Structure: ${meta.structure_source}<br>
+      Method: ${meta.structure_method}<br>
+      Mutations: ${meta.mutation_source}<br>
+      Domains/sequence: ${meta.domain_source}<br>
+      Assembled: ${meta.timestamp ? meta.timestamp.replace("T", " ").slice(0, 19) + " UTC" : "N/A"}
+    </p>`;
+}
+
+function renderBiology() {
+  const d = currentData, meta = d.metadata;
+  let html = `<div class="card-title">Function</div>
+    <p class="note">${meta.function || "No functional annotation available from UniProt."}</p>`;
+  if (meta.keywords && meta.keywords.length) {
+    html += `<div class="card-title">Keywords</div><div class="tagrow">` +
+      meta.keywords.map(k => `<span class="tag">${k}</span>`).join("") + `</div>`;
+  }
+  html += `<div class="card-title">Domains &amp; Regions (UniProt)</div>`;
+  if (d.domains.length) {
+    html += d.domains.map(dm =>
+      `<div class="row"><div class="k">${dm.start}&ndash;${dm.end}</div><div class="val">${dm.name} <span class="note">(${dm.type})</span></div></div>`).join("");
+  } else {
+    html += `<p class="note">No domain/region/motif features annotated.</p>`;
+  }
+  document.getElementById("tab-biology").innerHTML = html;
+}
+
+function renderStructure() {
+  const d = currentData, meta = d.metadata;
+  const sq = d.structure_quality;
+  const bins = meta.confidence_bins;
+  let html = `<div class="warnbox">This is an <strong>AlphaFold2 computational prediction</strong>,
+    not an experimentally-determined structure. Interpret with the per-residue pLDDT confidence below.</div>`;
+  html += `<div class="card-title">Model Confidence (pLDDT)</div>`;
+  if (sq) {
+    html += `<div class="row"><div class="k">Mean pLDDT</div><div class="val">${sq.average.toFixed(1)} / 100</div></div>
+      <div class="row"><div class="k">Range</div><div class="val">${sq.min.toFixed(0)} &ndash; ${sq.max.toFixed(0)}</div></div>
+      <div class="row"><div class="k">Modeled residues</div><div class="val">${sq.residues}</div></div>`;
+    if (bins) {
+      const tot = bins.very_high + bins.confident + bins.low + bins.very_low || 1;
+      const pct = v => (100 * v / tot).toFixed(1) + "%";
+      const w = v => (100 * v / tot) + "%";
+      html += `<div class="confbar">
+        <span style="width:${w(bins.very_high)};background:#0053d6" title="Very high >90"></span>
+        <span style="width:${w(bins.confident)};background:#65cbf3" title="Confident 70-90"></span>
+        <span style="width:${w(bins.low)};background:#ffdb13" title="Low 50-70"></span>
+        <span style="width:${w(bins.very_low)};background:#ff7d45" title="Very low <50"></span>
+      </div>
+      <div class="legend">
+        <span><i style="background:#0053d6"></i>Very high &gt;90 (${pct(bins.very_high)})</span>
+        <span><i style="background:#65cbf3"></i>Confident 70&ndash;90 (${pct(bins.confident)})</span>
+        <span><i style="background:#ffdb13"></i>Low 50&ndash;70 (${pct(bins.low)})</span>
+        <span><i style="background:#ff7d45"></i>Very low &lt;50 (${pct(bins.very_low)})</span>
+      </div>`;
+    }
+  } else {
+    html += `<p class="note">No pLDDT data available.</p>`;
+  }
+  const st = meta.structure_stats;
+  if (st) {
+    html += `<div class="card-title">Composition</div>
+      <div class="row"><div class="k">Atoms</div><div class="val">${st.atoms.toLocaleString()}</div></div>
+      <div class="row"><div class="k">Residues</div><div class="val">${st.residues.toLocaleString()}</div></div>
+      <div class="row"><div class="k">Chains</div><div class="val">${st.chains}</div></div>`;
+  }
+  const cov = meta.structure_coverage;
+  if (cov && cov.truncated) {
+    html += `<div class="warnbox">Partial structure: residues ${cov.modeled_min}&ndash;${cov.modeled_max}
+      of ${cov.sequence_length} are modeled (AlphaFold fragment F1). Mutations beyond ${cov.modeled_max}
+      are not mapped to 3D.</div>`;
+  }
+  const comp = meta.aa_composition;
+  if (comp && comp.length) {
+    html += `<div class="card-title">Amino Acid Composition (top 8)</div><div class="tagrow">` +
+      comp.slice(0, 8).map(c => `<span class="tag">${c.aa} ${c.percent}%</span>`).join("") + `</div>`;
+  }
+  document.getElementById("tab-structure").innerHTML = html;
+}
+
+function renderPublications() {
+  const pubs = (currentData.metadata.publications) || [];
+  if (!pubs.length) {
+    document.getElementById("tab-publications").innerHTML = `<div class="empty">No linked publications found in the UniProt entry.</div>`;
+    return;
+  }
+  document.getElementById("tab-publications").innerHTML =
+    `<div class="card-title">Literature (${pubs.length}) &mdash; from UniProt</div>` +
+    pubs.map(p => {
+      const authors = (p.authors || []).join(", ") + (p.author_overflow ? " et al." : "");
+      const link = p.pmid ? ` &bull; <a href="https://pubmed.ncbi.nlm.nih.gov/${p.pmid}" target="_blank">PMID ${p.pmid}</a>` : "";
+      return `<div class="pub"><div class="t">${p.title}</div>
+        <div class="m">${authors}${p.journal ? " &bull; " + p.journal : ""}${p.date ? " (" + p.date + ")" : ""}${link}</div></div>`;
+    }).join("");
+}
+
+function renderSequence() {
+  const seq = currentData.sequence;
+  const body = document.getElementById("seqBody");
+  if (!seq) { body.innerHTML = `<div class="empty">No sequence available.</div>`; return; }
+  const mutSet = new Set(currentData.mutations.map(m => m.position));
+  const pocketSet = new Set();
+  pocketPositions.forEach(list => list.forEach(p => pocketSet.add(p)));
+  let html = "";
+  let plain = "";
+  const flush = () => { if (plain) { html += plain; plain = ""; } };
+  for (let i = 0; i < seq.length; i++) {
+    const pos = i + 1;
+    if (mutSet.has(pos) || pocketSet.has(pos)) {
+      flush();
+      const cls = "seq-mut" + (pocketSet.has(pos) ? " seq-pocket" : "");
+      html += `<span class="${cls}" onclick="zoomTo(${pos})" title="Residue ${seq[i]}${pos}">${seq[i]}</span>`;
+    } else {
+      plain += seq[i];
+    }
+  }
+  flush();
+  body.innerHTML = html;
+}
+
+function copyFasta() {
+  if (!currentData || !currentData.sequence) { alert("Load a gene first."); return; }
+  const d = currentData;
+  const seq = d.sequence.match(/.{1,60}/g).join("\\n");
+  const fasta = `>${d.uniprot_id}|${d.gene} ${d.protein_name || ""}\\n${seq}`;
+  navigator.clipboard.writeText(fasta).then(
+    () => setStatus("ok", "FASTA copied to clipboard"),
+    () => alert("Copy failed."));
 }
 
 async function loadGene() {
-    const gene = document.getElementById("gene").value.toUpperCase().trim();
-    if (!gene) return;
-    document.getElementById("pocketResults").innerHTML = "";
-    pocketPositions = [];
+  const gene = document.getElementById("gene").value.toUpperCase().trim();
+  if (!gene) return;
+  setStatus("busy", "Fetching " + gene + "\\u2026");
+  document.getElementById("pocketResults").innerHTML = "";
+  document.getElementById("benchResults").innerHTML = "";
+  pocketPositions = [];
 
-    try {
-        const res = await fetch(`/visualize/${gene}`);
-        if (!res.ok) {
-            let msg = "Gene not found. Enter a valid gene symbol (e.g. TP53, BRCA1, IDH1).";
-            try { const e = await res.json(); if (e.detail) msg = e.detail; } catch (_) {}
-            alert(msg);
-            return;
-        }
-
-        currentData = await res.json();
-
-        const maxInt = currentData.mutations.length > 0
-            ? Math.max(...currentData.mutations.map(m => m.selection_intensity)).toFixed(1)
-            : 'N/A';
-        const avgConf = currentData.structure_quality
-            ? currentData.structure_quality.average.toFixed(1)
-            : 'N/A';
-
-        const mapInfo = currentData.metadata.residue_mapping;
-        let mapLine = "";
-        if (mapInfo && mapInfo.total > 0) {
-            const validated = mapInfo.canonical_match + mapInfo.remapped;
-            mapLine = `Validated to canonical: ${validated}/${mapInfo.total}` +
-                (mapInfo.remapped ? ` (${mapInfo.remapped} remapped)` : "") +
-                (mapInfo.unmapped ? ` &bull; ${mapInfo.unmapped} unmapped` : "") + "<br>";
-        }
-
-        const cov = currentData.metadata.structure_coverage;
-        let covLine = "";
-        if (cov && cov.truncated) {
-            covLine = `<div style="margin-top:6px;padding:6px;border-radius:4px;background:#fff3cd;color:#856404;font-size:12px;">` +
-                `Partial structure: residues ${cov.modeled_min}-${cov.modeled_max} of ${cov.sequence_length} ` +
-                `(AlphaFold fragment F1). Mutations beyond ${cov.modeled_max} are not mapped to 3D.</div>`;
-        }
-
-        document.getElementById("info").innerHTML = `
-            <strong>${currentData.gene}</strong> (${currentData.uniprot_id})<br>
-            ${currentData.protein_name ? currentData.protein_name + "<br>" : ""}
-            Length: ${currentData.sequence_length || 'N/A'} aa &bull; Domains: ${currentData.domains.length}<br>
-            Mutations: ${currentData.mutations.length} &bull; Max recurrence score: ${maxInt} (heuristic)<br>
-            ${mapLine}
-            Structure quality: ${avgConf}${avgConf !== 'N/A' ? ' pLDDT' : ''}<br>
-            <span style="font-size:12px;color:#7f8c8d;">Source: ${currentData.metadata.mutation_source}</span>
-            ${covLine}
-        `;
-        document.getElementById("info").style.display = "block";
-
-        stage.removeAllComponents();
-        structureComp = null;
-        showingConfidence = false;
-        showingSurface = false;
-        document.getElementById("confBtn").classList.remove("active");
-        document.getElementById("surfaceBtn").classList.remove("active");
-
-        stage.loadFile(`/api/structure/${currentData.pdb_file}`, { ext: "pdb" })
-            .then(comp => {
-                structureComp = comp;
-                renderBaseRepresentation();
-                stage.autoView();
-            })
-            .catch(err => {
-                console.error("Structure load error:", err);
-                alert("Error loading 3D structure. Structure may not be available.");
-            });
-
-        renderMutationList();
-    } catch (err) {
-        console.error("Load error:", err);
-        alert("Error loading gene data: " + err.message);
+  try {
+    const res = await fetch(`/visualize/${gene}`);
+    if (!res.ok) {
+      let msg = "Gene not found. Enter a valid gene symbol (e.g. TP53, BRCA1, IDH1).";
+      try { const e = await res.json(); if (e.detail) msg = e.detail; } catch (_) {}
+      setStatus("err", "Not found");
+      alert(msg);
+      return;
     }
+
+    currentData = await res.json();
+
+    document.getElementById("vTitle").textContent = currentData.gene;
+    document.getElementById("vSub").textContent =
+      (currentData.protein_name || currentData.uniprot_id) + " \\u2022 AlphaFold2 prediction";
+    document.getElementById("statMutations").textContent = currentData.mutations.length;
+    const st = currentData.metadata.structure_stats;
+    document.getElementById("statAtoms").textContent = st ? st.atoms.toLocaleString() : "-";
+    document.getElementById("statResidues").textContent = st ? st.residues.toLocaleString() : "-";
+    document.getElementById("statChains").textContent = st ? st.chains : "-";
+
+    renderOverview();
+    renderBiology();
+    renderStructure();
+    renderPublications();
+    renderMutationList();
+    renderSequence();
+
+    stage.removeAllComponents();
+    structureComp = null;
+    showingSurface = false;
+    document.getElementById("surfaceBtn").classList.remove("active");
+
+    stage.loadFile(`/api/structure/${currentData.pdb_file}`, { ext: "pdb" })
+      .then(comp => {
+        structureComp = comp;
+        renderBaseRepresentation();
+        stage.autoView();
+        setStatus("ok", currentData.gene + " loaded");
+      })
+      .catch(err => {
+        console.error("Structure load error:", err);
+        setStatus("err", "Structure error");
+        alert("Error loading 3D structure. Structure may not be available.");
+      });
+  } catch (err) {
+    console.error("Load error:", err);
+    setStatus("err", "Load error");
+    alert("Error loading gene data: " + err.message);
+  }
 }
 
 function renderMutationList() {
+    const mapInfo = currentData.metadata.residue_mapping;
+    let summary = "";
+    if (mapInfo && mapInfo.total > 0) {
+        const validated = mapInfo.canonical_match + mapInfo.remapped;
+        summary = `Validated to canonical sequence: <strong>${validated}/${mapInfo.total}</strong>` +
+            (mapInfo.remapped ? ` &bull; ${mapInfo.remapped} remapped` : "") +
+            (mapInfo.unmapped ? ` &bull; ${mapInfo.unmapped} unmapped` : "") +
+            (mapInfo.unverifiable ? ` &bull; ${mapInfo.unverifiable} unverifiable` : "");
+    }
+    if (!currentData.mutations.length) {
+        summary += (summary ? "<br>" : "") + "No mutation data for this gene (structure shown only).";
+    }
+    document.getElementById("mutSummary").innerHTML = summary;
     const inPocket = new Set();
     pocketPositions.forEach(list => list.forEach(p => inPocket.add(p)));
     document.getElementById("mutations").innerHTML =
@@ -1850,23 +2259,6 @@ function renderMutationList() {
 
 function zoomTo(position) {
     if (structureComp) structureComp.autoView(position.toString(), 500);
-}
-
-function toggleConfidence() {
-    if (!structureComp || !currentData.structure_quality) return;
-    showingConfidence = !showingConfidence;
-    document.getElementById("confBtn").classList.toggle("active", showingConfidence);
-
-    if (showingConfidence) {
-        showingSurface = false;
-        document.getElementById("surfaceBtn").classList.remove("active");
-        structureComp.removeAllRepresentations();
-        structureComp.addRepresentation("cartoon", {
-            color: "bfactor", colorScheme: "RdYlGn", colorReverse: false
-        });
-    } else {
-        renderBaseRepresentation();
-    }
 }
 
 async function findPockets() {
@@ -1925,6 +2317,7 @@ function renderPockets(data) {
     document.getElementById("pocketResults").innerHTML = html;
     renderBaseRepresentation();
     renderMutationList();
+    renderSequence();
 }
 
 function zoomToPocket(idx) {
@@ -1995,7 +2388,7 @@ function exportImage() {
     });
 }
 
-window.onload = () => loadGene();
+window.onload = () => { buildControls(); loadGene(); };
 </script>
 </body>
 </html>

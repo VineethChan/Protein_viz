@@ -26,9 +26,37 @@ This tool integrates multiple data sources:
 - AlphaFold structure quality metrics (pLDDT)
 - Protein domain annotations from UniProt
 - Interactive 3D visualization with NGL Viewer
-- Click mutations to zoom and explore
+- Click mutations (or sequence residues) to zoom and explore
 - Export publication-quality images (high-res PNG)
 - Structure confidence visualization
+
+### Research workspace UI
+A three-column molecular-explorer layout (top search bar with quick-load driver
+genes, left control rail, tabbed data panel, and a 3D viewer with a live
+sequence track):
+- **Render styles** &ndash; cartoon, surface, ball-and-stick, spacefill,
+  backbone and licorice (NGL representations).
+- **Color schemes** &ndash; by chain, secondary structure, hydrophobicity,
+  pLDDT (B-factor), residue index, or residue type.
+- **Structure actions** &ndash; reset view, auto-spin, toggle background,
+  export PNG, download PDB, and a translucent reachable-surface overlay.
+- **Live stats** &ndash; atom / residue / chain counts read directly from the
+  PDB, plus the mutation count.
+- **Tabbed data panel:**
+  - *Overview* &ndash; identity (gene, protein, UniProt link, organism + NCBI
+    taxon, length, molecular weight) and full data provenance.
+  - *Biology* &ndash; UniProt function summary, keywords, and the annotated
+    domain/region/motif table.
+  - *Structure* &ndash; an explicit note that the model is an **AlphaFold2
+    prediction (not experimental)**, the pLDDT confidence breakdown across
+    AlphaFold's four standard bands, composition counts, coverage warnings, and
+    amino-acid composition.
+  - *Mutations*, *Pockets*, *Publications*, *Downloads* (see below).
+- **Sequence viewer** &ndash; the canonical sequence with mutated residues
+  highlighted (and pocket members outlined), click-to-zoom, and one-click
+  copy-to-FASTA.
+- **Publications** &ndash; the literature references linked in the UniProt
+  entry, with resolvable PubMed links (no fabricated citations).
 
 ### Data integrity & honest statistics
 - **Real per-sample frequency** with a **Wilson score 95% confidence interval**
