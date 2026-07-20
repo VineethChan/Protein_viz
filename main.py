@@ -145,6 +145,7 @@ class VisualizationResponse(BaseModel):
     protein_name: Optional[str] = None
     organism: Optional[str] = None
     sequence_length: Optional[int] = None
+    sequence: Optional[str] = None
     pdb_file: str
     mutations: List[Mutation]
     domains: List[Domain]
@@ -1328,6 +1329,7 @@ async def visualize(gene: str):
         protein_name=data.protein_name,
         organism=data.organism,
         sequence_length=data.sequence_length,
+        sequence=data.sequence,
         pdb_file=data.pdb_file,
         mutations=data.mutations,
         domains=[Domain(**d) for d in data.domains],
@@ -1749,6 +1751,15 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
 }
 .viewer-title .g { font-size:18px; font-weight:700; }
 .viewer-title .s { font-size:11px; color:var(--muted); }
+.fs-float {
+  position:absolute; top:12px; right:14px; z-index:6;
+  background:rgba(5,7,10,0.6); border:1px solid var(--border); color:var(--text);
+  width:34px; height:34px; border-radius:8px; cursor:pointer; font-size:16px; line-height:1;
+}
+.fs-float:hover { border-color:var(--accent); color:var(--accent); }
+/* When the viewer column is fullscreen, let the viewport fill it. */
+#viewerCol:fullscreen { width:100vw; height:100vh; }
+#viewerCol:-webkit-full-screen { width:100vw; height:100vh; }
 .seq-panel { height:30%; border-top:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; }
 .seq-head { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-bottom:1px solid var(--border); font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
 .seq-body { flex:1; overflow:auto; padding:10px 12px; font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace; font-size:12px; line-height:1.9; letter-spacing:1px; word-break:break-all; }
@@ -1790,8 +1801,8 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
       <button class="act" id="spinBtn" onclick="toggleSpin()">Start Auto-Spin</button>
       <button class="act" id="surfaceBtn" onclick="toggleSurface()">Show Reachable Surface</button>
       <button class="act" onclick="toggleBackground()">Toggle Background</button>
+      <button class="act" id="fsBtn" onclick="toggleFullscreen()">Fullscreen Viewer</button>
       <button class="act" onclick="exportImage()">Export PNG</button>
-      <button class="act" onclick="dl('structure_pdb')">Download PDB</button>
     </div>
     <div class="grp">
       <div class="grp-title">Live Stats</div>
@@ -1860,11 +1871,12 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
   </div>
 
   <!-- RIGHT: 3D viewer + sequence -->
-  <div class="viewer-col">
+  <div class="viewer-col" id="viewerCol">
     <div class="viewer-title">
       <div class="g" id="vTitle">&mdash;</div>
       <div class="s" id="vSub">Load a gene to begin</div>
     </div>
+    <button class="fs-float" id="fsFloat" onclick="toggleFullscreen()" title="Toggle fullscreen">&#9974;</button>
     <div id="viewport"></div>
     <div class="seq-panel">
       <div class="seq-head">
@@ -1879,7 +1891,7 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
 </div>
 
 <script>
-let stage = new NGL.Stage("viewport", {backgroundColor: "#05070a"});
+let stage = new NGL.Stage("viewport", {backgroundColor: "#05070a", preserveDrawingBuffer: true});
 let structureComp = null;
 let currentData = null;
 let showingSurface = false;
@@ -1903,6 +1915,32 @@ const COLORS = [
 ];
 
 window.addEventListener("resize", () => stage.handleResize());
+
+function toggleFullscreen() {
+  const el = document.getElementById("viewerCol");
+  const isFs = document.fullscreenElement || document.webkitFullscreenElement;
+  if (!isFs) {
+    const req = el.requestFullscreen || el.webkitRequestFullscreen || el.msRequestFullscreen;
+    if (req) req.call(el);
+    else alert("Fullscreen is not supported by this browser.");
+  } else {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen || document.msExitFullscreen;
+    if (exit) exit.call(document);
+  }
+}
+
+function onFullscreenChange() {
+  const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+  const label = fs ? "Exit Fullscreen" : "Fullscreen Viewer";
+  const btn = document.getElementById("fsBtn");
+  if (btn) { btn.textContent = label; btn.classList.toggle("active", fs); }
+  const fl = document.getElementById("fsFloat");
+  if (fl) fl.innerHTML = fs ? "&#10006;" : "&#9974;";
+  // NGL needs a resize once the element has taken its new size.
+  setTimeout(() => { if (stage) stage.handleResize(); }, 120);
+}
+document.addEventListener("fullscreenchange", onFullscreenChange);
+document.addEventListener("webkitfullscreenchange", onFullscreenChange);
 
 function setStatus(state, text) {
   const dot = document.getElementById("statusDot");
@@ -2371,21 +2409,51 @@ function dl(key) {
     document.body.removeChild(a);
 }
 
+function triggerDownload(url, filename, revoke) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    if (revoke) URL.revokeObjectURL(url);
+}
+
 function exportImage() {
-    if (!stage) return;
-    stage.makeImage({ factor: 2, antialias: true, transparent: false }).then(blob => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = (currentData ? currentData.gene : "structure") + '_structure.png';
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-    }).catch(err => {
-        console.error("Image export error:", err);
-        alert("Export failed: " + err.message);
-    });
+    if (!stage || !structureComp) { alert("Load a gene first."); return; }
+    const filename = (currentData ? currentData.gene : "structure") + "_view.png";
+    setStatus("busy", "Capturing image\\u2026");
+
+    // Primary: read the viewer's WebGL canvas directly so the PNG is exactly
+    // what is currently on screen. We render synchronously first and use
+    // toDataURL (synchronous) to grab the pixels before the buffer is cleared.
+    try {
+        if (stage.viewer && typeof stage.viewer.render === "function") stage.viewer.render();
+        const canvas = (stage.viewer && stage.viewer.renderer && stage.viewer.renderer.domElement)
+            || document.querySelector("#viewport canvas");
+        if (canvas) {
+            const url = canvas.toDataURL("image/png");
+            if (url && url.length > 2000) {   // guard against a blank/empty capture
+                triggerDownload(url, filename, false);
+                setStatus("ok", "Image saved");
+                return;
+            }
+        }
+    } catch (e) {
+        console.warn("Direct canvas capture failed, falling back to NGL:", e);
+    }
+
+    // Fallback: NGL's own offscreen high-res renderer.
+    stage.makeImage({ factor: 2, antialias: true, trim: false, transparent: false })
+        .then(blob => {
+            triggerDownload(URL.createObjectURL(blob), filename, true);
+            setStatus("ok", "Image saved");
+        })
+        .catch(err => {
+            console.error("Image export error:", err);
+            setStatus("err", "Export failed");
+            alert("Export failed: " + err.message);
+        });
 }
 
 window.onload = () => { buildControls(); loadGene(); };
