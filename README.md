@@ -21,6 +21,9 @@ pyproject.toml  Packaging, dependency and tool (pytest/ruff/mypy) config
 The UI is kept in `frontend.py`, separate from the API and analysis code in
 `main.py`, so the two can be read and changed independently.
 
+Full methodology — how every derived number is computed, plus assumptions and
+limitations — is in [METHODS.md](METHODS.md).
+
 ## Running locally
 
 ```bash
