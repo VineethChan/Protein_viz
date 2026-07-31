@@ -1,11 +1,19 @@
 # Protein Mutation Visualizer
 
+[![CI](https://github.com/VineethChandrapu/protein-viz/actions/workflows/ci.yml/badge.svg)](https://github.com/VineethChandrapu/protein-viz/actions/workflows/ci.yml)
+
+**Live demo:** https://protein-viz.onrender.com
+
 A web tool that consolidates a human gene's protein data from public databases
 (UniProt, AlphaFold, cBioPortal) into one page and set of downloadable files,
 maps cancer mutations onto the 3D structure, and runs an on-demand statistical
 test for spatial "pockets" of recurrent mutations. Every piece of displayed
 data is individually downloadable, and the pocket detector is validated against
 independently-established cancer hotspots.
+
+> The 3D model is an **AlphaFold2 prediction**, not an experimental structure,
+> and cancer-mutation frequencies use a **pooled** cohort denominator. See
+> [Limitations](#limitations) and [METHODS.md](METHODS.md) for the full picture.
 
 ## Project layout
 
@@ -211,6 +219,27 @@ Notes on choices where a reasonable alternative exists:
   with a real denominator. This trades per-study granularity for a single,
   larger-sample estimate; the pooled cohort size is reported alongside every
   frequency so the denominator is explicit.
+
+## Limitations
+
+Stated plainly so results are interpreted correctly (details in
+[METHODS.md](METHODS.md)):
+
+- **Predicted, not experimental, structures.** All models are AlphaFold2
+  predictions. Per-residue reliability varies; low-pLDDT residues are excluded
+  from pocket analysis, and mutations on them are not mapped to 3D.
+- **Partial structures for long proteins.** Only AlphaFold fragment `F1` is
+  fetched, so proteins longer than ~2700 residues are modeled from the
+  N-terminus onward; residues beyond the modeled range are not placed in 3D.
+- **Pooled mutation frequency.** Frequencies pool counts and sample sizes
+  across several cohorts assaying different gene panels/populations, so they
+  approximate rather than measure a cohort-specific rate. The pooled cohort
+  size is always shown. Curated fallback hotspots have no denominator.
+- **Reachability is a geometric proxy**, not true solvent-accessible surface
+  area — a coarse buried/exposed indicator, not a quantitative measurement.
+- **The benchmark shows recovery of known biology**, not a formal
+  sensitivity/specificity study; recall is bounded by what cBioPortal returns
+  per gene at run time.
 
 ## Citations
 
