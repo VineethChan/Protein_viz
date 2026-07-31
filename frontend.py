@@ -13,10 +13,19 @@ INDEX_HTML = """
 <title>MutationViz 3D &mdash; Cancer Mutation Structure Explorer</title>
 <script src="https://cdn.jsdelivr.net/npm/ngl@2.0.0-dev.37/dist/ngl.js"></script>
 <style>
+/* Default: a refined, professional slate/steel dark theme. */
 :root {
+  --bg:#171c24; --panel:#1f2630; --panel2:#28313d; --border:#33404e;
+  --text:#eaeff5; --muted:#9aa7b5; --accent:#3fb6c2; --accent2:#8a7cf0;
+  --accent-ink:#04222a; --hot:#e5666b; --warn:#e0a53a; --ok:#48b98a;
+  --viewer-bg:#0b0f16;
+}
+/* Alternate: the deeper near-black "dark mode" (toggle in Actions). */
+body.theme-dark {
   --bg:#0d1117; --panel:#161b22; --panel2:#1c2330; --border:#2b3441;
   --text:#e6edf3; --muted:#8b98a5; --accent:#39d0d8; --accent2:#a371f7;
-  --hot:#ff5c5c; --warn:#f0b429; --ok:#4ac97e;
+  --accent-ink:#03222b; --hot:#ff5c5c; --warn:#f0b429; --ok:#4ac97e;
+  --viewer-bg:#05070a;
 }
 * { box-sizing:border-box; }
 body {
@@ -26,6 +35,11 @@ body {
 }
 .mono { font-family:"SF Mono",ui-monospace,"Cascadia Code",Menlo,Consolas,monospace; }
 button { font-family:inherit; }
+/* Keyboard accessibility: a clear, consistent focus ring on all interactive
+   elements (previously only the search box had any focus styling). */
+a:focus-visible, button:focus-visible, input:focus-visible {
+  outline:2px solid var(--accent); outline-offset:2px; border-radius:6px;
+}
 
 /* ---------- Top bar ---------- */
 .topbar {
@@ -38,7 +52,7 @@ button { font-family:inherit; }
   background:linear-gradient(135deg,var(--accent),var(--accent2));
   display:flex; align-items:center; justify-content:center; font-size:16px;
 }
-.brand small { display:block; font-size:9px; letter-spacing:1.5px; color:var(--muted); font-weight:600; text-transform:uppercase; }
+.brand small { display:block; font-size:10px; letter-spacing:1.5px; color:var(--muted); font-weight:600; text-transform:uppercase; }
 .search { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
 .search input {
   background:var(--panel2); border:1px solid var(--border); color:var(--text);
@@ -46,7 +60,7 @@ button { font-family:inherit; }
 }
 .search input:focus { border-color:var(--accent); }
 .search .load {
-  background:var(--accent); color:#03222b; border:none; padding:8px 16px;
+  background:var(--accent); color:var(--accent-ink); border:none; padding:8px 16px;
   border-radius:7px; font-weight:700; cursor:pointer; font-size:12px; letter-spacing:0.5px;
 }
 .search .load:hover { filter:brightness(1.1); }
@@ -76,7 +90,7 @@ button { font-family:inherit; }
 .col::-webkit-scrollbar-thumb { background:#2b3441; border-radius:5px; }
 .sidebar { background:var(--panel); border-right:1px solid var(--border); padding:14px; }
 .center { background:var(--bg); border-right:1px solid var(--border); }
-.viewer-col { position:relative; background:#05070a; }
+.viewer-col { position:relative; background:var(--viewer-bg); display:flex; flex-direction:column; }
 
 .grp { margin-bottom:18px; }
 .grp-title { font-size:10px; letter-spacing:1.5px; text-transform:uppercase; color:var(--muted); margin-bottom:8px; font-weight:700; }
@@ -86,7 +100,7 @@ button { font-family:inherit; }
   padding:8px 6px; border-radius:6px; cursor:pointer; font-size:12px; text-align:center;
 }
 .opt:hover { border-color:var(--accent); }
-.opt.active { background:var(--accent); color:#03222b; border-color:var(--accent); font-weight:700; }
+.opt.active { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); font-weight:700; }
 .act {
   display:block; width:100%; margin-bottom:6px; text-align:left;
   background:var(--panel2); border:1px solid var(--border); color:var(--text);
@@ -98,7 +112,7 @@ button { font-family:inherit; }
 .stats { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
 .stat { background:var(--panel2); border:1px solid var(--border); border-radius:7px; padding:8px 10px; }
 .stat .v { font-size:18px; font-weight:700; color:var(--accent); }
-.stat .k { font-size:9px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
+.stat .k { font-size:10px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
 
 /* ---------- Tabs ---------- */
 .tabs { display:flex; gap:2px; padding:10px 14px 0; border-bottom:1px solid var(--border); position:sticky; top:0; background:var(--bg); z-index:5; flex-wrap:wrap; }
@@ -171,7 +185,7 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
 .pub a:hover { text-decoration:underline; }
 
 /* viewer overlay + sequence */
-#viewport { width:100%; height:70%; }
+#viewport { width:100%; flex:1 1 auto; min-height:0; }
 .viewer-title {
   position:absolute; top:12px; left:14px; z-index:6; pointer-events:none;
   background:rgba(5,7,10,0.6); border:1px solid var(--border); border-radius:8px; padding:8px 12px;
@@ -187,13 +201,44 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
 /* When the viewer column is fullscreen, let the viewport fill it. */
 #viewerCol:fullscreen { width:100vw; height:100vh; }
 #viewerCol:-webkit-full-screen { width:100vw; height:100vh; }
-.seq-panel { height:30%; border-top:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; }
-.seq-head { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; border-bottom:1px solid var(--border); font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
+.seq-panel { flex:0 0 32%; border-top:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+.seq-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; border-bottom:1px solid var(--border); font-size:11px; letter-spacing:1px; text-transform:uppercase; color:var(--muted); }
+.seq-head .seq-actions { display:flex; align-items:center; gap:6px; }
+.seq-toggle { background:var(--panel2); border:1px solid var(--border); color:var(--muted); width:28px; height:26px; border-radius:6px; cursor:pointer; font-size:14px; line-height:1; }
+.seq-toggle:hover { color:var(--text); border-color:var(--accent); }
 .seq-body { flex:1; overflow:auto; padding:10px 12px; font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace; font-size:12px; line-height:1.9; letter-spacing:1px; word-break:break-all; }
 .seq-mut { background:var(--hot); color:#fff; border-radius:2px; cursor:pointer; padding:0 1px; }
 .seq-pocket { outline:2px solid var(--accent2); border-radius:2px; }
 .seq-legend { font-size:10px; color:var(--muted); padding:4px 12px; }
+/* Collapsed: the sequence panel shrinks to just its header, giving the height
+   back to the 3D viewer. */
+.viewer-col.seq-min .seq-panel { flex:0 0 auto; }
+.viewer-col.seq-min .seq-body, .viewer-col.seq-min .seq-legend { display:none; }
 .empty { color:var(--muted); font-size:13px; padding:20px; text-align:center; }
+
+/* ---------- Responsive: stack the three columns on tablets/phones ---------- */
+@media (max-width: 860px) {
+  body { height:auto; overflow-y:auto; }
+  .topbar { height:auto; flex-wrap:wrap; padding:10px 12px; gap:10px 12px; }
+  .search { flex:1 1 100%; order:5; }
+  .search input { flex:1 1 auto; width:auto; }
+  .examples { order:6; width:100%; flex-wrap:wrap; }
+  .layout { grid-template-columns:1fr; height:auto; }
+  .col { height:auto; overflow:visible; }
+  .sidebar { border-right:none; border-bottom:1px solid var(--border); }
+  .center { border-right:none; border-bottom:1px solid var(--border); }
+  .tabs { position:static; }
+  /* Give the viewer a real height so the flex viewport/sequence still size. */
+  .viewer-col { height:78vh; }
+  .btn-grid { grid-template-columns:repeat(3,1fr); }
+}
+@media (max-width: 520px) {
+  .btn-grid { grid-template-columns:1fr 1fr; }
+  .download-grid, .stats { grid-template-columns:1fr; }
+  .row { flex-wrap:wrap; }
+  .row .k { flex:0 0 100px; width:100px; }
+  .viewer-col { height:70vh; }
+}
 </style>
 </head>
 <body>
@@ -231,7 +276,8 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
       <button class="act" onclick="resetView()">Reset View</button>
       <button class="act" id="spinBtn" onclick="toggleSpin()">Start Auto-Spin</button>
       <button class="act" id="surfaceBtn" onclick="toggleSurface()">Show Reachable Surface</button>
-      <button class="act" onclick="toggleBackground()">Toggle Background</button>
+      <button class="act" onclick="toggleBackground()">Toggle Viewer Background</button>
+      <button class="act" id="themeBtn" onclick="toggleTheme()">Switch to Dark Mode</button>
       <button class="act" id="fsBtn" onclick="toggleFullscreen()">Fullscreen Viewer</button>
       <button class="act" onclick="exportImage()">Export PNG</button>
     </div>
@@ -307,12 +353,15 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
       <div class="g" id="vTitle">&mdash;</div>
       <div class="s" id="vSub">Load a gene to begin</div>
     </div>
-    <button class="fs-float" id="fsFloat" onclick="toggleFullscreen()" title="Toggle fullscreen">&#9974;</button>
+    <button class="fs-float" id="fsFloat" onclick="toggleFullscreen()" title="Toggle fullscreen" aria-label="Toggle fullscreen viewer">&#9974;</button>
     <div id="viewport"></div>
     <div class="seq-panel">
       <div class="seq-head">
         <span>Amino Acid Sequence</span>
-        <button class="inline-btn" onclick="copyFasta()">Copy FASTA</button>
+        <div class="seq-actions">
+          <button class="inline-btn" onclick="copyFasta()">Copy FASTA</button>
+          <button class="seq-toggle" id="seqToggle" onclick="toggleSeq()" title="Minimize sequence panel" aria-label="Minimize sequence panel" aria-expanded="true">&#9662;</button>
+        </div>
       </div>
       <div class="seq-body mono" id="seqBody"><div class="empty">&mdash;</div></div>
       <div class="seq-legend"><span class="seq-mut">&nbsp;A&nbsp;</span> mutated residue &bull;
@@ -322,7 +371,7 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
 </div>
 
 <script>
-let stage = new NGL.Stage("viewport", {backgroundColor: "#05070a", preserveDrawingBuffer: true});
+let stage = new NGL.Stage("viewport", {backgroundColor: "#0b0f16", preserveDrawingBuffer: true});
 let structureComp = null;
 let currentData = null;
 let showingSurface = false;
@@ -416,9 +465,52 @@ function toggleSpin() {
   document.getElementById("spinBtn").classList.toggle("active", spinning);
 }
 
+function viewerDarkColor() {
+  return getComputedStyle(document.body).getPropertyValue("--viewer-bg").trim() || "#0b0f16";
+}
+
 function toggleBackground() {
   darkBg = !darkBg;
-  stage.setParameters({ backgroundColor: darkBg ? "#05070a" : "#ffffff" });
+  stage.setParameters({ backgroundColor: darkBg ? viewerDarkColor() : "#ffffff" });
+}
+
+// Keep the 3D canvas background in sync with the active theme (only while it is
+// in its dark state; a user-chosen white background is left alone).
+function applyViewerBg() {
+  if (stage && darkBg) stage.setParameters({ backgroundColor: viewerDarkColor() });
+}
+
+function toggleTheme() {
+  const dark = document.body.classList.toggle("theme-dark");
+  const btn = document.getElementById("themeBtn");
+  if (btn) btn.textContent = dark ? "Switch to Professional" : "Switch to Dark Mode";
+  try { localStorage.setItem("mv-theme", dark ? "dark" : "pro"); } catch (_) {}
+  applyViewerBg();
+}
+
+function initTheme() {
+  let saved = null;
+  try { saved = localStorage.getItem("mv-theme"); } catch (_) {}
+  if (saved === "dark") document.body.classList.add("theme-dark");
+  const btn = document.getElementById("themeBtn");
+  if (btn) btn.textContent =
+    document.body.classList.contains("theme-dark") ? "Switch to Professional" : "Switch to Dark Mode";
+  applyViewerBg();
+}
+
+// Collapse/expand the amino-acid sequence panel, handing its height back to the
+// 3D viewer when minimized.
+function toggleSeq() {
+  const col = document.getElementById("viewerCol");
+  const min = col.classList.toggle("seq-min");
+  const btn = document.getElementById("seqToggle");
+  if (btn) {
+    btn.innerHTML = min ? "&#9652;" : "&#9662;";
+    btn.title = min ? "Expand sequence panel" : "Minimize sequence panel";
+    btn.setAttribute("aria-label", btn.title);
+    btn.setAttribute("aria-expanded", (!min).toString());
+  }
+  setTimeout(() => { if (stage) stage.handleResize(); }, 60);
 }
 
 function mutationColor(m) {
@@ -887,7 +979,7 @@ function exportImage() {
         });
 }
 
-window.onload = () => { buildControls(); loadGene(); };
+window.onload = () => { initTheme(); buildControls(); loadGene(); };
 </script>
 </body>
 </html>
