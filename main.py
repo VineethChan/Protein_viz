@@ -1353,6 +1353,15 @@ def find_mutation_pockets(
 # ===========================================================================
 # API endpoints
 # ===========================================================================
+@app.get("/health")
+async def health():
+    """Lightweight liveness/version check for uptime monitors and Render.
+
+    Deliberately does no network or disk work so it stays cheap to poll.
+    """
+    return {"status": "ok", "version": APP_VERSION}
+
+
 @app.get("/visualize/{gene}", response_model=VisualizationResponse)
 async def visualize(gene: str):
     """Main visualization endpoint: structure + mutations + quality + domains.

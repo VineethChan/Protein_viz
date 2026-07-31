@@ -39,6 +39,12 @@ pip install -r requirements.txt
 uvicorn main:app --reload        # then open http://localhost:8000
 ```
 
+Once running:
+
+- `http://localhost:8000/` &mdash; the research workspace UI
+- `http://localhost:8000/docs` &mdash; interactive OpenAPI (Swagger) docs for every endpoint
+- `http://localhost:8000/health` &mdash; liveness/version probe (`{"status":"ok","version":...}`)
+
 ## Development
 
 ```bash

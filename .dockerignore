@@ -1,0 +1,32 @@
+# Keep the build context (and image) small and clean.
+.git
+.github
+.gitignore
+.dockerignore
+
+# Local data cache (downloaded structures / UniProt entries)
+cache/
+
+# Python cruft
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Tests and docs are not needed at runtime
+tests/
+METHODS.md
+README.md
+
+# Editor / OS cruft
+.DS_Store
+*.swp
+*.backup
