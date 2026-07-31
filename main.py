@@ -17,7 +17,7 @@ import csv
 import io
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from typing import Dict, List, Optional, Tuple
@@ -40,14 +40,47 @@ import uvicorn
 
 from frontend import INDEX_HTML
 
+APP_VERSION = "2.1.0"
+
+# ---------------------------------------------------------------------------
+# Configuration constants
+# ---------------------------------------------------------------------------
+# Grouped here so behaviour is tunable in one place rather than via magic
+# numbers scattered through the code.
+
 # Gene symbol: alphanumeric, common separators, 1-20 chars (e.g. BRCA1, HOXA1)
 GENE_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{1,20}$")
+
+# HTTP layer
+HTTP_RETRY_TOTAL = 4              # retry attempts for transient failures
+HTTP_BACKOFF_FACTOR = 0.6        # exponential backoff between retries (seconds)
+HTTP_POOL_SIZE = 20              # connection-pool size for keep-alive reuse
+HTTP_TIMEOUT = 15                # default request timeout (seconds)
+STRUCTURE_TIMEOUT = 45           # larger timeout for PDB file downloads
+CBIO_POST_TIMEOUT = 30           # cBioPortal bulk mutation fetch timeout
+
+# Mutation data
+MAX_MUTATIONS = 40               # cap on mutations returned per gene (by recurrence)
+WILSON_Z_95 = 1.96               # z-score for a 95% Wilson confidence interval
+
+# Pocket detection defaults (shared by find_mutation_pockets and the API layer)
+POCKET_EPS = 10.0                # contact distance threshold (Angstrom)
+POCKET_MIN_CLUSTER_SIZE = 3      # minimum residues to call a pocket
+POCKET_ITERATIONS = 1000         # Monte-Carlo permutations for significance
+POCKET_ALPHA = 0.05              # significance threshold
+POCKET_SEQ_GAP = 4               # min sequence separation to count as a 3D contact
+POCKET_MIN_PLDDT = 50.0          # exclude residues below this AlphaFold pLDDT
+POCKET_RG_MAX = 12.0             # max radius of gyration for a compact pocket
+POCKET_EXPOSURE_RADIUS = 10.0    # radius for the contact-number exposure proxy
+POCKET_BURIED_CONTACTS = 16      # contact count above which a residue is "buried"
+POCKET_MC_SEED = 20240529        # fixed RNG seed -> reproducible p-values
+BENCHMARK_ITERATIONS = 500       # default Monte-Carlo iterations for the benchmark
 
 # App initialization
 app = FastAPI(
     title="Protein Mutation Visualizer",
     description="Consolidate and visualize cancer mutations on AlphaFold protein structures",
-    version="2.0",
+    version=APP_VERSION,
 )
 
 app.add_middleware(
@@ -67,19 +100,21 @@ app.add_middleware(
 def _build_session() -> requests.Session:
     session = requests.Session()
     retry = Retry(
-        total=4,
-        connect=4,
-        read=4,
-        backoff_factor=0.6,
+        total=HTTP_RETRY_TOTAL,
+        connect=HTTP_RETRY_TOTAL,
+        read=HTTP_RETRY_TOTAL,
+        backoff_factor=HTTP_BACKOFF_FACTOR,
         status_forcelist=(429, 500, 502, 503, 504),
         allowed_methods=frozenset(["GET", "POST"]),
         raise_on_status=False,
     )
-    adapter = HTTPAdapter(max_retries=retry, pool_connections=20, pool_maxsize=20)
+    adapter = HTTPAdapter(
+        max_retries=retry, pool_connections=HTTP_POOL_SIZE, pool_maxsize=HTTP_POOL_SIZE
+    )
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     session.headers.update(
-        {"User-Agent": "ProteinMutationVisualizer/2.0 (research tool)"}
+        {"User-Agent": f"ProteinMutationVisualizer/{APP_VERSION} (research tool)"}
     )
     return session
 
@@ -194,7 +229,7 @@ def resolve_uniprot_id(gene: str) -> Optional[str]:
             f"?query=gene_exact:{gene_upper}+AND+organism_id:9606+AND+reviewed:true"
             "&format=json&size=1&fields=accession"
         )
-        r = SESSION.get(url, timeout=15)
+        r = SESSION.get(url, timeout=HTTP_TIMEOUT)
         if r.ok:
             results = r.json().get("results", [])
             if results:
@@ -205,7 +240,7 @@ def resolve_uniprot_id(gene: str) -> Optional[str]:
             f"?query=gene:{gene_upper}+AND+organism_id:9606"
             "&format=json&size=1&fields=accession"
         )
-        r = SESSION.get(url, timeout=15)
+        r = SESSION.get(url, timeout=HTTP_TIMEOUT)
         if r.ok:
             results = r.json().get("results", [])
             if results:
@@ -231,7 +266,7 @@ def fetch_uniprot_entry(uniprot_id: str) -> Optional[Dict]:
 
     try:
         url = f"https://rest.uniprot.org/uniprotkb/{uniprot_id}.json"
-        r = SESSION.get(url, timeout=15)
+        r = SESSION.get(url, timeout=HTTP_TIMEOUT)
         r.raise_for_status()
         data = r.json()
         cache_file.write_text(json.dumps(data))
@@ -391,7 +426,7 @@ def fetch_uniprot_isoforms(uniprot_id: str) -> List[Tuple[str, str]]:
                 f"https://rest.uniprot.org/uniprotkb/{uniprot_id}.fasta"
                 "?includeIsoform=true"
             )
-            r = SESSION.get(url, timeout=15)
+            r = SESSION.get(url, timeout=HTTP_TIMEOUT)
             r.raise_for_status()
             text = r.text
             cache_file.write_text(text)
@@ -535,13 +570,13 @@ def fetch_alphafold_structure(uniprot_id: str) -> Optional[Path]:
     # Try the AlphaFold prediction API first (returns a direct pdbUrl).
     try:
         api_url = f"https://alphafold.ebi.ac.uk/api/prediction/{uniprot_id}"
-        r = SESSION.get(api_url, timeout=15)
+        r = SESSION.get(api_url, timeout=HTTP_TIMEOUT)
         if r.ok:
             data = r.json()
             if data:
                 pdb_url = data[0].get("pdbUrl")
                 if pdb_url:
-                    pdb_response = SESSION.get(pdb_url, timeout=45)
+                    pdb_response = SESSION.get(pdb_url, timeout=STRUCTURE_TIMEOUT)
                     if pdb_response.status_code == 200 and pdb_response.content:
                         pdb_path.write_bytes(pdb_response.content)
                         return pdb_path
@@ -551,7 +586,7 @@ def fetch_alphafold_structure(uniprot_id: str) -> Optional[Path]:
     # Fallback to the conventional direct file URL.
     try:
         url = f"https://alphafold.ebi.ac.uk/files/{pdb_path.name}"
-        r = SESSION.get(url, timeout=45)
+        r = SESSION.get(url, timeout=STRUCTURE_TIMEOUT)
         if r.status_code == 200 and r.content:
             pdb_path.write_bytes(r.content)
             return pdb_path
@@ -673,7 +708,7 @@ def parse_ca_coordinates(pdb_file: Path) -> Dict[int, Tuple[float, float, float]
 # ---------------------------------------------------------------------------
 # Mutation data (cBioPortal live + curated fallback)
 # ---------------------------------------------------------------------------
-def wilson_ci(k: int, n: int, z: float = 1.96) -> Tuple[float, float]:
+def wilson_ci(k: int, n: int, z: float = WILSON_Z_95) -> Tuple[float, float]:
     """Wilson score 95% confidence interval for a binomial proportion k/n.
 
     Preferred over the naive normal approximation because it is well-behaved for
@@ -705,7 +740,7 @@ def fetch_cbio_mutations(gene: str) -> Optional[List[Mutation]]:
         base_url = "https://www.cbioportal.org/api"
 
         gene_url = f"{base_url}/genes/{gene}"
-        r = SESSION.get(gene_url, timeout=15)
+        r = SESSION.get(gene_url, timeout=HTTP_TIMEOUT)
         if not r.ok:
             return None
         entrez_id = r.json().get("entrezGeneId")
@@ -717,7 +752,7 @@ def fetch_cbio_mutations(gene: str) -> Optional[List[Mutation]]:
         for sample_list_id, molecular_profile_id in CBIOPORTAL_MUTATION_SOURCES:
             try:
                 # Cohort size for this study (denominator for the frequency).
-                sc = SESSION.get(f"{base_url}/sample-lists/{sample_list_id}", timeout=15)
+                sc = SESSION.get(f"{base_url}/sample-lists/{sample_list_id}", timeout=HTTP_TIMEOUT)
                 sample_count = sc.json().get("sampleCount") if sc.ok else None
                 if not sample_count:
                     # Without a denominator we cannot compute an honest
@@ -731,7 +766,7 @@ def fetch_cbio_mutations(gene: str) -> Optional[List[Mutation]]:
                     url,
                     json=payload,
                     headers={"Content-Type": "application/json"},
-                    timeout=30,
+                    timeout=CBIO_POST_TIMEOUT,
                 )
                 if not r.ok:
                     continue
@@ -754,7 +789,7 @@ def fetch_cbio_mutations(gene: str) -> Optional[List[Mutation]]:
         result: List[Mutation] = []
         for protein_change, count in sorted(
             mutation_counts.items(), key=lambda x: x[1], reverse=True
-        )[:40]:
+        )[:MAX_MUTATIONS]:
             pos_match = "".join(c for c in str(protein_change) if c.isdigit())
             position = int(pos_match) if pos_match else 0
             if position == 0:
@@ -967,7 +1002,7 @@ def build_gene_data(gene: str, force: bool = False) -> GeneData:
         data_source=data_source,
         mapping_summary=mapping_summary,
         coverage=coverage,
-        built_at=datetime.utcnow().isoformat(),
+        built_at=datetime.now(timezone.utc).isoformat(),
     )
 
     with _GENE_CACHE_LOCK:
@@ -1075,15 +1110,15 @@ def compute_contact_numbers(coords_arr: np.ndarray, radius: float = 10.0) -> np.
 
 def find_mutation_pockets(
     data: GeneData,
-    eps: float = 10.0,
-    min_cluster_size: int = 3,
-    iterations: int = 1000,
-    alpha: float = 0.05,
-    seq_gap: int = 4,
-    min_plddt: float = 50.0,
-    rg_max: float = 12.0,
-    exposure_radius: float = 10.0,
-    buried_contacts: int = 16,
+    eps: float = POCKET_EPS,
+    min_cluster_size: int = POCKET_MIN_CLUSTER_SIZE,
+    iterations: int = POCKET_ITERATIONS,
+    alpha: float = POCKET_ALPHA,
+    seq_gap: int = POCKET_SEQ_GAP,
+    min_plddt: float = POCKET_MIN_PLDDT,
+    rg_max: float = POCKET_RG_MAX,
+    exposure_radius: float = POCKET_EXPOSURE_RADIUS,
+    buried_contacts: int = POCKET_BURIED_CONTACTS,
 ) -> Dict:
     """Detect compact spatial clusters ("pockets") of mutated residues and
     assign a confidence via a prevalence-weighted Monte-Carlo permutation test.
@@ -1209,7 +1244,7 @@ def find_mutation_pockets(
 
     # Prevalence-weighted Monte-Carlo null (#7): place the same prevalence-
     # weighted mutations at random reliable positions and recompute the statistic.
-    rng = np.random.default_rng(20240529)
+    rng = np.random.default_rng(POCKET_MC_SEED)
     pool_indices = np.arange(len(residue_list))
     null_stat = np.zeros(iterations)
     for k in range(iterations):
@@ -1367,12 +1402,12 @@ async def visualize(gene: str):
 @app.get("/api/pockets/{gene}")
 async def mutation_pockets(
     gene: str,
-    eps: float = Query(10.0, ge=4.0, le=25.0, description="Contact distance threshold (Angstrom)"),
-    min_cluster_size: int = Query(3, ge=2, le=10),
-    iterations: int = Query(1000, ge=100, le=5000),
-    seq_gap: int = Query(4, ge=0, le=20, description="Min sequence separation to count as a 3D contact (#1)"),
-    min_plddt: float = Query(50.0, ge=0.0, le=100.0, description="Exclude residues below this AlphaFold pLDDT (#3)"),
-    rg_max: float = Query(12.0, ge=4.0, le=40.0, description="Max radius of gyration for a compact pocket (#5)"),
+    eps: float = Query(POCKET_EPS, ge=4.0, le=25.0, description="Contact distance threshold (Angstrom)"),
+    min_cluster_size: int = Query(POCKET_MIN_CLUSTER_SIZE, ge=2, le=10),
+    iterations: int = Query(POCKET_ITERATIONS, ge=100, le=5000),
+    seq_gap: int = Query(POCKET_SEQ_GAP, ge=0, le=20, description="Min sequence separation to count as a 3D contact (#1)"),
+    min_plddt: float = Query(POCKET_MIN_PLDDT, ge=0.0, le=100.0, description="Exclude residues below this AlphaFold pLDDT (#3)"),
+    rg_max: float = Query(POCKET_RG_MAX, ge=4.0, le=40.0, description="Max radius of gyration for a compact pocket (#5)"),
 ):
     """User-triggered mutation pocket / cluster detection with a confidence
     level. Not called automatically on gene lookup."""
@@ -1394,7 +1429,7 @@ async def benchmark(
     genes: Optional[str] = Query(
         None, description="Comma-separated genes; default = full validation panel"
     ),
-    iterations: int = Query(500, ge=100, le=5000),
+    iterations: int = Query(BENCHMARK_ITERATIONS, ge=100, le=5000),
 ):
     """Validation benchmark: does pocket detection recover independently
     established cancer hotspots (cancerhotspots.org / 3dhotspots.org)?
