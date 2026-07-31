@@ -1,0 +1,39 @@
+[project]
+name = "protein-mutation-visualizer"
+version = "2.1.0"
+description = "Consolidate and visualize cancer mutations on AlphaFold protein structures, with on-demand 3D mutation-pocket detection and a validation benchmark."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Vineeth Chandrapu" }]
+dependencies = [
+    "fastapi==0.104.1",
+    "uvicorn==0.24.0",
+    "requests==2.31.0",
+    "pydantic==2.5.0",
+    "numpy==1.26.4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.5",
+    "mypy>=1.10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+# Keep the default rule set; the embedded frontend string is data, not code.
+extend-select = ["I"]  # import sorting
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+warn_unused_ignores = true

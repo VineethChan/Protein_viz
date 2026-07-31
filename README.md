@@ -1,3 +1,44 @@
+# Protein Mutation Visualizer
+
+A web tool that consolidates a human gene's protein data from public databases
+(UniProt, AlphaFold, cBioPortal) into one page and set of downloadable files,
+maps cancer mutations onto the 3D structure, and runs an on-demand statistical
+test for spatial "pockets" of recurrent mutations. Every piece of displayed
+data is individually downloadable, and the pocket detector is validated against
+independently-established cancer hotspots.
+
+## Project layout
+
+```
+main.py         FastAPI app: API routes, data-source clients, analysis logic
+frontend.py     The single-page UI (one HTML/JS string served at "/")
+benchmark.py    Validation harness: pocket detection vs. known hotspots
+tests/          pytest suite for the analysis, parsing and stats functions
+Dockerfile      Container build (used by Render)
+pyproject.toml  Packaging, dependency and tool (pytest/ruff/mypy) config
+```
+
+The UI is kept in `frontend.py`, separate from the API and analysis code in
+`main.py`, so the two can be read and changed independently.
+
+## Running locally
+
+```bash
+pip install -r requirements.txt
+uvicorn main:app --reload        # then open http://localhost:8000
+```
+
+## Development
+
+```bash
+pip install -e ".[dev]"          # pytest + ruff + mypy
+pytest                           # run the test suite
+ruff check main.py benchmark.py tests
+```
+
+Continuous integration (GitHub Actions, `.github/workflows/ci.yml`) runs the
+linter and the full test suite on every push and pull request.
+
 ## Data Sources
 
 This tool integrates multiple data sources:
@@ -148,6 +189,25 @@ GET /api/benchmark              # JSON report
 ```
 
 (The **Run Hotspot Benchmark** button in the UI calls the same endpoint.)
+
+## Design decisions
+
+Notes on choices where a reasonable alternative exists:
+
+- **AlphaFold structures instead of experimental PDB structures.** AlphaFold
+  gives full-proteome coverage (every human gene has a model, many lack an
+  experimental structure) and a uniform per-residue confidence metric (pLDDT)
+  that is comparable across proteins. AlphaFold models are also keyed directly
+  by UniProt accession, so once a gene is resolved to a UniProt ID the correct
+  structure follows without a separate lookup.
+- **UniProt for gene resolution instead of the PDB.** UniProt's API makes it
+  straightforward to pull the correct reviewed human entry for a gene symbol;
+  resolving the right human structure directly from the PDB is more error-prone.
+- **Pooled cross-cohort mutation frequency.** Counts and sample-size
+  denominators are summed across the queried cohorts to produce one frequency
+  with a real denominator. This trades per-study granularity for a single,
+  larger-sample estimate; the pooled cohort size is reported alongside every
+  frequency so the denominator is explicit.
 
 ## Citations
 
