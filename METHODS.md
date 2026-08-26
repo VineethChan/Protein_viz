@@ -2,7 +2,8 @@
 
 This document describes exactly how the tool assembles data and computes every
 derived number, including assumptions and limitations. It is written to be
-read alongside the code in `main.py`.
+read alongside the data-access code in `datasources.py`, the statistical and
+structural methods in `analysis.py`, and the API/assembly layer in `main.py`.
 
 ## 1. Data assembly
 
@@ -14,11 +15,16 @@ For a gene symbol, the tool:
 2. Fetches the **UniProt entry** (sequence, protein/gene names, organism,
    molecular weight, function, keywords, domain/region/motif features, and
    literature references).
-3. Downloads the **AlphaFold v4 model** for that accession (fragment `F1`).
+3. Queries the **AlphaFold Protein Structure Database API** and downloads the
+   current versioned PDB URL for the canonical `F1` model. A historical v4
+   direct URL is retained only as a last-resort fallback if metadata lookup
+   fails and no versioned structure is cached.
 4. Fetches **somatic mutation counts** from cBioPortal.
 
-All network artifacts are cached on disk (`cache/`) and assembled per-gene once
-in memory, so repeated views are reproducible and do not re-hit the APIs.
+Successful network artifacts are cached on disk (`cache/`) and assembled
+per-gene once in memory, so repeated views in the same deployment do not re-hit
+the APIs. These are local snapshots, not immutable source releases; the cache
+does not automatically refresh when an upstream database changes.
 
 ## 2. Residue / isoform reconciliation
 
@@ -47,11 +53,12 @@ mutation is never mapped onto the wrong residue of the structure.
 ## 3. Mutation frequency and confidence interval
 
 For cBioPortal data the tool sums, across the queried studies, the number of
-samples in which a given protein change occurs (numerator) and the study sample
-sizes (denominator). The reported **frequency** is `count / pooled_samples`,
-with a **Wilson score 95% confidence interval**. Wilson is used instead of the
-normal approximation because it is well-behaved for the small counts and
-near-zero proportions typical of rare cancer mutations.
+unique samples in which a given protein change occurs (numerator, deduplicated
+by study + sample identifier) and the study sample-list sizes (denominator).
+The reported **frequency** is `count / pooled_samples`, with a **Wilson score
+95% confidence interval**. Wilson is used instead of the normal approximation
+because it is well-behaved for the small counts and near-zero proportions
+typical of rare cancer mutations.
 
 **Caveat — pooled denominator.** Pooling trades per-study granularity for a
 single larger-sample estimate. Studies assay different gene panels and
@@ -67,8 +74,8 @@ only as a colour/sort scale; it is not a selection metric.
 ## 4. Mutation-pocket detection
 
 Goal: decide whether validated mutated residues are **spatially clustered into
-a compact 3D pocket** more than expected by chance, and attach a confidence
-level. Run only on request.
+a compact 3D pocket** more than expected by chance, and report a permutation
+p-value. Run only on request.
 
 ### Inputs and filters
 
@@ -102,7 +109,8 @@ at random reliable (pLDDT-passing) residues, and the statistic is recomputed.
 This is repeated `iterations` times (default 1000) with a **fixed RNG seed**
 (`POCKET_MC_SEED`) so p-values are reproducible.
 
-The p-value uses the standard permutation estimator with a +1 correction:
+The p-value uses the Monte-Carlo permutation estimator with a +1 correction
+(Phipson and Smyth 2010):
 
 ```
 p = (#{null statistic >= observed} + 1) / (iterations + 1)
@@ -118,12 +126,13 @@ max-weight null distribution, which is **conservative** for those secondary
 clusters (their individual weights are compared to the distribution of the
 maximum). This is intentional: it avoids over-calling weak secondary clusters.
 
-### Confident negative
+### Non-significant result
 
 When no cluster is significant, the tool does not merely say "nothing found" —
-it reports the overall permutation p-value and states how confident it is that
-the mutations are **not** spatially enriched (`~p x 100%`), so a negative result
-is itself an interpretable, quantified answer.
+it reports the overall permutation p-value and states that the data provide
+insufficient evidence of spatial enrichment. A p-value is not the posterior
+probability that the null hypothesis is true, so the tool does **not** convert a
+large p-value into a percentage "confidence" that no biological pocket exists.
 
 ## 5. Surface reachability (exposure proxy)
 
@@ -158,10 +167,10 @@ surfaced, and mutations beyond it are reported as unmapped to 3D.
 The model is an **AlphaFold2 computational prediction, not an experimental
 structure**, and is labelled as such throughout the UI.
 
-## 7. Validation benchmark
+## 7. Reference-set recovery check
 
-`benchmark.py` evaluates pocket detection against independently-established
-cancer hotspots from **cancerhotspots.org** (Chang et al. 2016) and
+`benchmark.py` checks recovery of a manually curated, non-exhaustive reference
+set drawn from **cancerhotspots.org** (Chang et al. 2016) and
 **3dhotspots.org** (Gao et al. 2017). For a panel of driver genes it reports:
 
 - **detection** — whether a statistically significant pocket was found;
@@ -172,13 +181,22 @@ Genes dominated by a single hotspot residue (BRAF V600, IDH1 R132) are labelled
 `single` and are not penalised for correctly not manufacturing a multi-residue
 pocket from one site.
 
-The benchmark demonstrates that the method recovers known biology; it is not a
-formal sensitivity/specificity study, and recall is bounded by what the live
-cBioPortal query returns for each gene at run time.
+This is a biological sanity check, not an independent test set, formal
+sensitivity/specificity study, clinical validation or claim that the method
+discovers novel functional sites. Recall is bounded by the manually selected
+reference residues and by what the live cBioPortal query returns at run time.
 
 ## 8. Reproducibility
 
-- On-disk caching of all fetched artifacts and in-memory per-gene assembly.
+- On-disk snapshot caching of successful fetched artifacts and in-memory
+  per-gene assembly.
 - A fixed Monte-Carlo seed for pocket p-values.
 - A UTC build timestamp recorded with each assembled gene and included in the
   downloadable bundle.
+
+## 9. References
+
+Complete bibliographic entries and DOI links for AlphaFold/AlphaFold DB,
+UniProt, cBioPortal, the four configured cohorts, NGL, the hotspot reference
+resources, Wilson intervals and the permutation p-value correction are listed
+in the [README citations section](README.md#citations).

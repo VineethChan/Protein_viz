@@ -3,7 +3,8 @@
 The Monte-Carlo test uses a fixed RNG seed inside ``find_mutation_pockets``,
 so these assertions are deterministic.
 """
-from main import GeneData, Mutation, find_mutation_pockets
+from analysis import find_mutation_pockets
+from models import GeneData, Mutation
 
 
 def _mut(resi, prevalence=50):

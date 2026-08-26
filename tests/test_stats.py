@@ -1,7 +1,7 @@
 """Unit tests for the statistical helpers."""
 import math
 
-from main import wilson_ci
+from analysis import wilson_ci
 
 
 def test_wilson_ci_zero_denominator():

@@ -316,16 +316,16 @@ input.num { background:var(--panel2); border:1px solid var(--border); color:var(
     <div class="tab-body" id="tab-pockets">
       <div class="card-title">Mutation Pocket Detection</div>
       <p class="note">Finds compact 3D clusters of recurrently-mutated residues and assigns a
-      confidence via a prevalence-weighted Monte-Carlo permutation test. Not run automatically.</p>
+      p-value via a prevalence-weighted Monte-Carlo permutation test. Not run automatically.</p>
       <div style="display:flex;align-items:center;gap:10px;margin:10px 0;">
         <button class="primary" id="pocketBtn" onclick="findPockets()">Find Mutation Pockets</button>
         <label class="note">Contact radius
           <input id="epsInput" class="num" type="number" value="10" min="4" max="25" step="1"> &#8491;</label>
       </div>
       <div id="pocketResults"></div>
-      <div class="card-title" style="margin-top:22px;">Method Validation</div>
-      <p class="note">Benchmarks pocket detection against independently-established cancer hotspots
-      (cancerhotspots.org / 3dhotspots.org). Runs live over a driver-gene panel.</p>
+      <div class="card-title" style="margin-top:22px;">Reference-Set Recovery Check</div>
+      <p class="note">Runs a reference-set recovery check against published cancer hotspots
+      (cancerhotspots.org / 3dhotspots.org). This is not a formal clinical validation.</p>
       <button class="inline-btn" id="benchBtn" onclick="runBenchmark()">Run Hotspot Benchmark</button>
       <div id="benchResults" style="font-size:12px;margin-top:10px;"></div>
     </div>
@@ -868,7 +868,7 @@ function renderPockets(data) {
                     Center residue ~${c.center_residue} &bull; radius ${c.radius_angstrom} A &bull; Rg ${c.radius_of_gyration} A<br>
                     Mean pairwise dist: ${c.mean_pairwise_distance} A &bull; total recurrence: ${c.total_prevalence}<br>
                     ${reach}<br>
-                    Confidence: <strong>${c.confidence_pct}%</strong> (p=${c.p_value})<br>
+                    Permutation p-value: <strong>${c.p_value}</strong><br>
                     Residues: ${c.members.map(m => m.mutation + (m.reachable ? "" : "*")).join(", ")}
                     <br><span style="font-size:11px;color:#95a5a6;">* = buried residue</span>
                     <br><button style="margin-top:5px;font-size:12px;" onclick="zoomToPocket(${idx})">Zoom to pocket</button>
@@ -891,7 +891,7 @@ async function runBenchmark() {
     const btn = document.getElementById("benchBtn");
     btn.disabled = true;
     const out = document.getElementById("benchResults");
-    out.innerHTML = '<div class="spinner">Running validation over the driver-gene panel (this hits live data for several genes and may take a minute)...</div>';
+    out.innerHTML = '<div class="spinner">Running the reference-set recovery check (this hits live data for several genes and may take a minute)...</div>';
     try {
         const res = await fetch(`/api/benchmark?iterations=400`);
         const data = await res.json();

@@ -8,7 +8,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import main
-from main import GeneData, Mutation, app
+from main import app
+from models import GeneData, Mutation
 
 client = TestClient(app)
 

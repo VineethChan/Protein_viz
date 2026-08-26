@@ -1,7 +1,7 @@
 """Unit tests for the spatial-clustering primitives."""
 import numpy as np
 
-from main import (
+from analysis import (
     _radius_of_gyration,
     _single_linkage_clusters,
     compute_contact_numbers,

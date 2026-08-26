@@ -1,5 +1,6 @@
 """Unit tests for isoform / residue-numbering reconciliation."""
-from main import Mutation, _anchor_map, remap_mutations
+from datasources import _anchor_map, remap_mutations
+from models import Mutation
 
 
 def _mut(mutation, position, from_aa, to_aa):
@@ -51,7 +52,7 @@ def test_remap_canonical_match():
 
 def test_remap_wildtype_mismatch_is_unmapped_without_isoform(monkeypatch):
     # Force no isoforms available so a mismatch cannot be rescued.
-    monkeypatch.setattr("main.fetch_uniprot_isoforms", lambda acc: [])
+    monkeypatch.setattr("datasources.fetch_uniprot_isoforms", lambda acc: [])
     muts = [_mut("Q2H", 2, "Q", "H")]  # CANON[1] == 'K', not 'Q'
     summary = remap_mutations(muts, CANON, "P00000")
     assert summary["unmapped"] == 1
@@ -68,7 +69,7 @@ def test_remap_nonstandard_residue_is_unverifiable():
 
 def test_remap_rescues_via_isoform(monkeypatch):
     monkeypatch.setattr(
-        "main.fetch_uniprot_isoforms", lambda acc: [("P00000-2", ISO)]
+        "datasources.fetch_uniprot_isoforms", lambda acc: [("P00000-2", ISO)]
     )
     # 'H' lives at iso position 23 -> canonical position 18.
     muts = [_mut("H23Y", 23, "H", "Y")]

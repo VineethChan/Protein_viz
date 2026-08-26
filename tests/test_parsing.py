@@ -1,7 +1,10 @@
 """Unit tests for UniProt / structure parsing and composition helpers."""
-from main import (
+import datasources
+from datasources import (
     amino_acid_composition,
     extract_plddt_scores,
+    fetch_alphafold_structure,
+    fetch_cbio_mutations,
     map_domain,
     parse_structure_stats,
     parse_uniprot_entry,
@@ -95,3 +98,83 @@ def test_extract_plddt_and_structure_stats(make_pdb):
     assert st["atoms"] == 4
     assert st["residues"] == 4
     assert st["chains"] == 1
+
+
+def test_alphafold_uses_current_canonical_api_url(tmp_path, monkeypatch):
+    class Response:
+        def __init__(self, *, payload=None, content=b"", status_code=200):
+            self._payload = payload
+            self.content = content
+            self.status_code = status_code
+            self.ok = status_code == 200
+
+        def json(self):
+            return self._payload
+
+    records = [
+        {
+            "uniprotAccession": "P00000-2",
+            "modelEntityId": "AF-P00000-2-F1",
+            "pdbUrl": "https://example.test/AF-P00000-2-F1-model_v6.pdb",
+        },
+        {
+            "uniprotAccession": "P00000",
+            "modelEntityId": "AF-P00000-F1",
+            "pdbUrl": "https://example.test/AF-P00000-F1-model_v6.pdb",
+        },
+    ]
+    requested = []
+
+    def fake_get(url, timeout):
+        requested.append(url)
+        if "/api/prediction/" in url:
+            return Response(payload=records)
+        return Response(content=b"ATOM canonical model\n")
+
+    monkeypatch.setattr(datasources, "STRUCTURE_DIR", tmp_path)
+    monkeypatch.setattr(datasources.SESSION, "get", fake_get)
+
+    path = fetch_alphafold_structure("P00000")
+
+    assert path.name == "AF-P00000-F1-model_v6.pdb"
+    assert path.read_bytes() == b"ATOM canonical model\n"
+    assert requested[-1].endswith("AF-P00000-F1-model_v6.pdb")
+
+
+def test_cbio_frequency_deduplicates_samples(monkeypatch):
+    class Response:
+        def __init__(self, payload, ok=True):
+            self._payload = payload
+            self.ok = ok
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, timeout):
+        if url.endswith("/genes/KRAS"):
+            return Response({"entrezGeneId": 3845})
+        return Response({"sampleCount": 10})
+
+    def fake_post(url, json, headers, timeout):
+        return Response(
+            [
+                {"proteinChange": "G12D", "sampleId": "S1"},
+                {"proteinChange": "G12D", "sampleId": "S1"},
+                {"proteinChange": "G12D", "sampleId": "S2"},
+            ]
+        )
+
+    monkeypatch.setattr(
+        datasources,
+        "CBIOPORTAL_MUTATION_SOURCES",
+        [("test_all", "test_mutations")],
+    )
+    monkeypatch.setattr(datasources.SESSION, "get", fake_get)
+    monkeypatch.setattr(datasources.SESSION, "post", fake_post)
+
+    mutations = fetch_cbio_mutations("KRAS")
+
+    assert len(mutations) == 1
+    assert mutations[0].prevalence == 2
+    assert mutations[0].cohort_size == 10
+    assert mutations[0].frequency == 0.2

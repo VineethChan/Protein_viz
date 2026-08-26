@@ -1,14 +1,13 @@
-# Validation / benchmark harness for the mutation-pocket detector
-# ================================================================
+# Reference-set recovery harness for the mutation-pocket detector
+# ============================================================
 #
-# Purpose: demonstrate that the spatial pocket-detection method recovers
-# independently-established cancer mutation hotspots, rather than producing
-# results that merely "look" plausible. This is the difference between an
-# exploratory prototype and a defensible method.
+# Purpose: check whether the spatial pocket detector recovers a manually curated
+# reference set of independently published cancer hotspots. This is a biological
+# sanity check, not a formal sensitivity/specificity or clinical validation.
 #
-# Ground truth is taken from two widely-cited public hotspot resources:
-#   - cancerhotspots.org   (Chang et al. 2016, Nat Biotechnol 34:155-163)
-#   - 3dhotspots.org       (Gao et al. 2017, Genome Med 9:4)
+# Reference residues are drawn from two widely cited public hotspot resources:
+#   - cancerhotspots.org (Chang et al. 2016; doi:10.1038/nbt.3391)
+#   - 3dhotspots.org (Gao et al. 2017; doi:10.1186/s13073-016-0393-x)
 #
 # For each gene we run the live tool (build_gene_data + find_mutation_pockets)
 # and measure:
@@ -23,6 +22,8 @@
 # the method for correctly not over-calling a one-residue site.
 
 from typing import Dict, List, Optional
+
+from config import BENCHMARK_ITERATIONS
 
 # Known recurrent missense hotspot residues (canonical UniProt numbering).
 # "expectation": "cluster" -> multiple co-localised hotspots, a pocket is
@@ -71,8 +72,9 @@ KNOWN_HOTSPOTS: Dict[str, Dict] = {
 }
 
 REFERENCE = (
-    "Ground truth: cancerhotspots.org (Chang et al. 2016, Nat Biotechnol "
-    "34:155-163) and 3dhotspots.org (Gao et al. 2017, Genome Med 9:4)."
+    "Manually curated reference set: cancerhotspots.org (Chang et al. 2016, "
+    "doi:10.1038/nbt.3391) and 3dhotspots.org (Gao et al. 2017, "
+    "doi:10.1186/s13073-016-0393-x). Not a formal clinical validation."
 )
 
 
@@ -155,12 +157,15 @@ def summarize(results: List[Dict]) -> Dict:
     }
 
 
-def run_benchmark(genes: Optional[List[str]] = None, iterations: int = 500) -> Dict:
+def run_benchmark(
+    genes: Optional[List[str]] = None, iterations: int = BENCHMARK_ITERATIONS
+) -> Dict:
     """Run the live tool over the benchmark panel and score each gene.
 
     Imports the tool lazily to avoid a circular import with ``main``.
     """
-    from main import build_gene_data, find_mutation_pockets
+    from analysis import find_mutation_pockets
+    from main import build_gene_data
 
     panel = genes or list(KNOWN_HOTSPOTS.keys())
     results: List[Dict] = []
@@ -194,7 +199,7 @@ def format_report(report: Dict) -> str:
     """Render the benchmark report as a readable text table."""
     lines = []
     lines.append("=" * 78)
-    lines.append("MUTATION POCKET DETECTION - VALIDATION BENCHMARK")
+    lines.append("MUTATION POCKET DETECTION - REFERENCE-SET RECOVERY CHECK")
     lines.append(report["reference"])
     lines.append(f"Monte-Carlo iterations: {report['iterations']}")
     lines.append("=" * 78)

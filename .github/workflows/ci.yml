@@ -21,14 +21,13 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install pytest ruff mypy
+          pip install -e ".[dev]"
 
       - name: Lint (ruff)
-        run: ruff check main.py benchmark.py tests
+        run: ruff check main.py config.py models.py datasources.py analysis.py benchmark.py tests
 
       - name: Type-check (mypy)
-        run: mypy main.py benchmark.py
+        run: mypy main.py config.py models.py datasources.py analysis.py benchmark.py
         continue-on-error: true
 
       - name: Run tests
