@@ -1,10 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "protein-mutation-visualizer"
 version = "2.1.0"
 description = "Consolidate and visualize cancer mutations on AlphaFold protein structures, with on-demand 3D mutation-pocket detection and a validation benchmark."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Vineeth Chandrapu" }]
 dependencies = [
     "fastapi==0.104.1",
@@ -22,6 +27,20 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.5",
     "mypy>=1.10",
+]
+
+[tool.setuptools]
+# This project intentionally uses several top-level modules rather than a
+# package directory. Explicit discovery prevents setuptools from rejecting the
+# flat layout or accidentally packaging unrelated files.
+py-modules = [
+    "main",
+    "models",
+    "config",
+    "analysis",
+    "datasources",
+    "frontend",
+    "benchmark",
 ]
 
 [tool.pytest.ini_options]
