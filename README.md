@@ -123,8 +123,10 @@ This tool integrates multiple data sources:
 A three-column molecular-explorer layout (top search bar with quick-load driver
 genes, left control rail, tabbed data panel, and a 3D viewer with a live
 sequence track):
-- **Render styles** &ndash; cartoon, surface, ball-and-stick, spacefill,
-  backbone and licorice (NGL representations).
+- **Render styles** &ndash; ribbon, surface, ball-and-stick, spacefill,
+  backbone and licorice. The interface uses the clearer label **Ribbon** for
+  NGL's internally named `cartoon` representation, which traces the protein
+  backbone and emphasizes secondary structure.
 - **Color schemes** &ndash; by chain, secondary structure, hydrophobicity,
   pLDDT (B-factor), residue index, or residue type.
 - **Structure actions** &ndash; reset view, auto-spin, toggle background,

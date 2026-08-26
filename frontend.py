@@ -384,7 +384,7 @@ let currentColor = "chainid";
 const POCKET_COLORS = ["#a371f7", "#39d0d8", "#f0b429", "#4ac97e", "#ff5c5c", "#ff8c00"];
 const EXAMPLES = ["TP53", "KRAS", "EGFR", "BRAF", "PIK3CA", "PTEN"];
 const STYLES = [
-  {id:"cartoon", label:"Cartoon"}, {id:"surface", label:"Surface"},
+  {id:"cartoon", label:"Ribbon"}, {id:"surface", label:"Surface"},
   {id:"ball+stick", label:"Ball+Stick"}, {id:"spacefill", label:"Spacefill"},
   {id:"backbone", label:"Backbone"}, {id:"licorice", label:"Licorice"}
 ];
