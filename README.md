@@ -1,6 +1,6 @@
 # Protein Mutation Visualizer
 
-[![CI](https://github.com/VineethChandrapu/protein-viz/actions/workflows/ci.yml/badge.svg)](https://github.com/VineethChandrapu/protein-viz/actions/workflows/ci.yml)
+[![CI](https://github.com/VineethChan/Protein_viz/actions/workflows/ci.yml/badge.svg)](https://github.com/VineethChan/Protein_viz/actions/workflows/ci.yml)
 
 **Live demo:** https://protein-viz.onrender.com
 
@@ -301,7 +301,7 @@ currently assigned. Until one exists, cite the software by author, title,
 version, repository URL and access date:
 
 - Chandrapu V. (2026). *Protein Mutation Visualizer*, version 2.1.0.
-  https://github.com/VineethChandrapu/protein-viz
+  https://github.com/VineethChan/Protein_viz
 
 Primary resources and software:
 
