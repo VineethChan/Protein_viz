@@ -58,8 +58,14 @@ by study + sample identifier) and the study sample-list sizes (denominator).
 The reported **frequency** is `count / pooled_samples`, with a **Wilson score
 95% confidence interval**. Wilson is used instead of the normal approximation
 because it is well-behaved for the small counts and near-zero proportions
-typical of rare cancer mutations. These frequencies replaced the fabricated
-values in earlier versions.
+typical of rare cancer mutations.
+
+**Earlier versions.** Before 2 June 2026, the app showed an "intensity" score
+with a 95% confidence interval that was not calculated from data. Curated
+mutations used fixed scores and intervals written into the code. For cBioPortal
+mutations, added in January 2026, the score was the mutation count divided by 10
+(capped at 15) and the interval was that score plus or minus 1.5. The current
+version replaces those intervals with the frequency and Wilson interval above.
 
 **Caveat — pooled denominator.** Pooling trades per-study granularity for a
 single larger-sample estimate. Studies assay different gene panels and
